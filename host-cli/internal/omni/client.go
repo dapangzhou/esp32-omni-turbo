@@ -2,11 +2,11 @@ package omni
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"mime/multipart"
 	"net"
 	"net/http"
 	"net/url"
@@ -17,20 +17,50 @@ import (
 	"time"
 )
 
-// Client 通过 HTTP REST API 控制运行 esp32-omni 固件的 ESP32-S3 开发板。
+// Client 通过 HTTP/1.1 Keep-Alive REST API 控制运行 esp32-omni 固件的 ESP32-S3 开发板。
 type Client struct {
 	Host       string
 	CacheDir   string
+	Transport  *http.Transport
 	HTTPClient *http.Client
+}
+
+func newDirectTransport() *http.Transport {
+	dialer := &net.Dialer{
+		Timeout:   4 * time.Second,
+		KeepAlive: 30 * time.Second,
+	}
+	return &http.Transport{
+		Proxy:               nil, // 强制局域网直连，避免被 Clash HTTP/SOCKS5 代理劫持
+		DialContext:         dialer.DialContext,
+		MaxIdleConns:        16,
+		MaxIdleConnsPerHost: 8,
+		IdleConnTimeout:     60 * time.Second,
+		DisableCompression:  true, // 局域网低延迟直传 JSON/PCM/WAV 零压缩开销
+	}
 }
 
 func newDirectHTTPClient(timeout time.Duration) *http.Client {
 	return &http.Client{
-		Timeout: timeout,
-		Transport: &http.Transport{
-			Proxy: nil, // 强制局域网直连，避免被 Clash HTTP/SOCKS5 代理劫持
-		},
+		Timeout:   timeout,
+		Transport: newDirectTransport(),
 	}
+}
+
+func (c *Client) doWithTimeout(req *http.Request, timeout time.Duration) (*http.Response, error) {
+	ctx, cancel := context.WithTimeout(req.Context(), timeout)
+	defer cancel()
+	// 复用同一个 Transport 连接池，免去每次重建 TCP 三次握手！
+	cli := &http.Client{Transport: c.Transport}
+	return cli.Do(req.WithContext(ctx))
+}
+
+func (c *Client) getWithTimeout(rawURL string, timeout time.Duration) (*http.Response, error) {
+	req, err := http.NewRequest(http.MethodGet, rawURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	return c.doWithTimeout(req, timeout)
 }
 
 // NewClient 创建 ESP32-Omni 客户端，自动解析已保存的主机地址或 mDNS（esp32-omni.local）。
@@ -38,9 +68,14 @@ func NewClient(explicitHost string) *Client {
 	home, _ := os.UserHomeDir()
 	cacheDir := filepath.Join(home, ".cache", "phone-turbo")
 	_ = os.MkdirAll(cacheDir, 0o755)
+	tr := newDirectTransport()
 	c := &Client{
-		CacheDir:   cacheDir,
-		HTTPClient: newDirectHTTPClient(12 * time.Second),
+		CacheDir:  cacheDir,
+		Transport: tr,
+		HTTPClient: &http.Client{
+			Timeout:   12 * time.Second,
+			Transport: tr,
+		},
 	}
 	if explicitHost != "" {
 		c.Host = normalizeHost(explicitHost)
@@ -201,7 +236,6 @@ func (c *Client) RecordWavAuto(seconds float64, outPath string, autoStop bool, s
 	if outPath == "" {
 		outPath = "/tmp/esp32-omni-rec.wav"
 	}
-	cli := newDirectHTTPClient(time.Duration(seconds+12) * time.Second)
 	u := fmt.Sprintf("%s/api/audio/record?sec=%.1f", c.baseURL(), seconds)
 	if autoStop {
 		if silenceMs <= 0 {
@@ -209,7 +243,7 @@ func (c *Client) RecordWavAuto(seconds float64, outPath string, autoStop bool, s
 		}
 		u += fmt.Sprintf("&auto_stop=1&silence_ms=%d", silenceMs)
 	}
-	resp, err := cli.Get(u)
+	resp, err := c.getWithTimeout(u, time.Duration(seconds+12)*time.Second)
 	if err != nil {
 		return nil, err
 	}
@@ -240,8 +274,7 @@ func (c *Client) DownloadPttWav(outPath string) (map[string]any, error) {
 	if outPath == "" {
 		outPath = "/tmp/esp32-omni-ptt.wav"
 	}
-	cli := newDirectHTTPClient(15 * time.Second)
-	resp, err := cli.Get(c.baseURL() + "/api/audio/ptt_wav")
+	resp, err := c.getWithTimeout(c.baseURL()+"/api/audio/ptt_wav", 15*time.Second)
 	if err != nil {
 		return nil, err
 	}
@@ -271,9 +304,8 @@ func (c *Client) Loopback(seconds float64) (map[string]any, error) {
 	if seconds <= 0 {
 		seconds = 3.0
 	}
-	cli := newDirectHTTPClient(time.Duration(seconds*2+10) * time.Second)
 	u := fmt.Sprintf("%s/api/audio/loopback?sec=%.1f", c.baseURL(), seconds)
-	resp, err := cli.Get(u)
+	resp, err := c.getWithTimeout(u, time.Duration(seconds*2+10)*time.Second)
 	if err != nil {
 		return nil, err
 	}
@@ -297,12 +329,11 @@ func (c *Client) Wifi(params map[string]string) (map[string]any, error) {
 			v.Set(k, val)
 		}
 	}
-	cli := newDirectHTTPClient(25 * time.Second)
 	u := c.baseURL() + "/api/wifi"
 	if len(v) > 0 {
 		u += "?" + v.Encode()
 	}
-	resp, err := cli.Get(u)
+	resp, err := c.getWithTimeout(u, 25*time.Second)
 	if err != nil {
 		return nil, err
 	}
@@ -318,7 +349,7 @@ func (c *Client) Wifi(params map[string]string) (map[string]any, error) {
 	return out, nil
 }
 
-// OtaUpload 通过无线 HTTP multipart/form-data 上传 .bin 固件包直写 ESP32 另一 OTA 分区并重启。
+// OtaUpload 通过原始二进制流式直传 POST /api/ota 写入 ESP32 另一 OTA 分区并重启（零 multipart 二次拷贝）。
 func (c *Client) OtaUpload(binPath string) (map[string]any, error) {
 	data, err := os.ReadFile(binPath)
 	if err != nil {
@@ -327,24 +358,13 @@ func (c *Client) OtaUpload(binPath string) (map[string]any, error) {
 	if len(data) < 65536 || data[0] != 0xE9 {
 		return nil, fmt.Errorf("无效的 ESP32 固件镜像（size=%d, magic=0x%02x）", len(data), data[0])
 	}
-	var body bytes.Buffer
-	mw := multipart.NewWriter(&body)
-	fw, err := mw.CreateFormFile("firmware", filepath.Base(binPath))
+	req, err := http.NewRequest(http.MethodPost, c.baseURL()+"/api/ota", bytes.NewReader(data))
 	if err != nil {
 		return nil, err
 	}
-	if _, err := fw.Write(data); err != nil {
-		return nil, err
-	}
-	_ = mw.Close()
-
-	req, err := http.NewRequest(http.MethodPost, c.baseURL()+"/api/ota", &body)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", mw.FormDataContentType())
-	cli := newDirectHTTPClient(90 * time.Second)
-	resp, err := cli.Do(req)
+	req.ContentLength = int64(len(data))
+	req.Header.Set("Content-Type", "application/octet-stream")
+	resp, err := c.doWithTimeout(req, 90*time.Second)
 	if err != nil {
 		return nil, fmt.Errorf("无线 OTA 上传失败: %w", err)
 	}
@@ -447,44 +467,62 @@ func (c *Client) synthPCM16(text, voice string) ([]byte, error) {
 	return pcm, nil
 }
 
-// Speak 在 macOS 本地按句流水线合成 16kHz PCM 并流式推给 ESP32 Core 0 环形缓冲（边传边播，中途被打断立即止损）。
+// Speak 在 macOS 本地按句并发预合成 16kHz PCM + 原始二进制直传 /api/audio/raw_pcm（复用 Keep-Alive 连接，首句即发声，中途被打断立即止损）。
 func (c *Client) Speak(text, voice string) (map[string]any, error) {
 	if strings.TrimSpace(text) == "" {
 		return nil, errors.New("播报文本不能为空")
 	}
 	sentences := splitSentencesForStream(text)
+	type synthItem struct {
+		pcm []byte
+		err error
+	}
+	// 生产者-消费者流水线：推送第 i 句的同时，后台 goroutine 并行合成第 i+1 句！
+	ch := make(chan synthItem, 2)
+	stopCh := make(chan struct{})
+	go func() {
+		defer close(ch)
+		for _, seg := range sentences {
+			select {
+			case <-stopCh:
+				return
+			default:
+			}
+			pcm, err := c.synthPCM16(seg, voice)
+			select {
+			case ch <- synthItem{pcm: pcm, err: err}:
+			case <-stopCh:
+				return
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+	defer close(stopCh)
+
 	totalSent := 0
 	totalPlayed := 0
 	aborted := false
 	streamGen := 0
 
-	for idx, seg := range sentences {
-		pcm, err := c.synthPCM16(seg, voice)
-		if err != nil {
-			return nil, err
+	idx := 0
+	for item := range ch {
+		if item.err != nil {
+			return nil, item.err
 		}
-		var body bytes.Buffer
-		mw := multipart.NewWriter(&body)
-		fw, err := mw.CreateFormFile("audio", "tts.pcm")
-		if err != nil {
-			return nil, err
-		}
-		if _, err := fw.Write(pcm); err != nil {
-			return nil, err
-		}
-		_ = mw.Close()
-
-		endpoint := c.baseURL() + "/api/audio/play_pcm"
+		pcm := item.pcm
+		endpoint := c.baseURL() + "/api/audio/raw_pcm"
 		if idx > 0 {
 			endpoint += fmt.Sprintf("?append=1&gen=%d", streamGen)
 		}
-		req, err := http.NewRequest(http.MethodPost, endpoint, &body)
+		req, err := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(pcm))
 		if err != nil {
 			return nil, err
 		}
-		req.Header.Set("Content-Type", mw.FormDataContentType())
-		cli := newDirectHTTPClient(35 * time.Second)
-		resp, err := cli.Do(req)
+		req.ContentLength = int64(len(pcm))
+		req.Header.Set("Content-Type", "application/octet-stream")
+		resp, err := c.doWithTimeout(req, 35*time.Second)
 		if err != nil {
 			return nil, fmt.Errorf("推送语音至 ESP32 失败: %w", err)
 		}
@@ -503,6 +541,7 @@ func (c *Client) Speak(text, voice string) (map[string]any, error) {
 			}
 		}
 		totalSent += len(pcm)
+		idx++
 		if aborted {
 			break
 		}

@@ -14,7 +14,7 @@
 #include <stdbool.h>
 #include "esp_timer.h"
 
-#define OMNI_FW_VERSION        "2.1.0-idf"
+#define OMNI_FW_VERSION        "2.2.0-idf"
 #define OMNI_MDNS_NAME         "esp32-omni"
 #define OMNI_BLE_NAME          "ESP32-Omni-HID"
 #define OMNI_AP_SSID           "ESP32-Omni-Setup"

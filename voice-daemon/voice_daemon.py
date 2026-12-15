@@ -11,13 +11,16 @@ voice_daemon.py — 本地化桌面语音交互守护进程（v1.1：PTT 按住�
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import math
 import signal
+import socket
 import struct
 import subprocess
+import threading
 import time
-import urllib.request
+import urllib.parse
 import wave
 from pathlib import Path
 
@@ -42,15 +45,70 @@ def _handle_stop(signum: int, _frame: object) -> None:
 
 
 class DirectLanHttp:
-    """强制局域网直连的 HTTP 客户端（免疫 Clash 系统代理）。"""
+    """线程安全 HTTP/1.1 Keep-Alive 局域网直连客户端（免疫 Clash 代理，TCP_NODELAY 零重复握手）。"""
 
     def __init__(self, host: str) -> None:
-        self.host = host.replace("http://", "").replace("https://", "").rstrip("/")
-        self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        raw = host.replace("http://", "").replace("https://", "").rstrip("/")
+        if ":" in raw:
+            h, p = raw.rsplit(":", 1)
+            self.host, self.port = h, int(p)
+        else:
+            self.host, self.port = raw, 80
+        self._lock = threading.Lock()
+        self._conn: http.client.HTTPConnection | None = None
+
+    def _reset(self) -> None:
+        if self._conn is not None:
+            try:
+                self._conn.close()
+            except Exception:
+                pass
+            self._conn = None
+
+    def _ensure_conn(self, timeout: float) -> http.client.HTTPConnection:
+        if self._conn is None:
+            self._conn = http.client.HTTPConnection(self.host, self.port, timeout=timeout)
+        else:
+            self._conn.timeout = timeout
+            if self._conn.sock is not None:
+                self._conn.sock.settimeout(timeout)
+        return self._conn
+
+    def request_raw(self, path: str, timeout: float = 4.0) -> tuple[int, bytes]:
+        with self._lock:
+            last_err: Exception | None = None
+            for _ in range(2):
+                try:
+                    conn = self._ensure_conn(timeout)
+                    conn.request("GET", path, headers={"Connection": "keep-alive"})
+                    if conn.sock is not None:
+                        try:
+                            conn.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                        except OSError:
+                            pass
+                    resp = conn.getresponse()
+                    data = resp.read()
+                    if resp.will_close:
+                        self._reset()
+                    return resp.status, data
+                except Exception as e:
+                    last_err = e
+                    self._reset()
+            raise RuntimeError(f"ESP32 直连失败 ({path}): {last_err}")
 
     def get_json(self, path: str, timeout: float = 4.0) -> dict:
-        with self.opener.open(f"http://{self.host}{path}", timeout=timeout) as resp:
-            return json.loads(resp.read().decode("utf-8", errors="replace"))
+        _, data = self.request_raw(path, timeout=timeout)
+        return json.loads(data.decode("utf-8", errors="replace"))
+
+    def download_file(self, path: str, out_path: str, timeout: float = 20.0) -> tuple[bool, str]:
+        try:
+            status, data = self.request_raw(path, timeout=timeout)
+            if status != 200 or len(data) < 44 or data[:4] != b"RIFF":
+                return False, f"HTTP {status}: {data[:120]!r}"
+            Path(out_path).write_bytes(data)
+            return True, ""
+        except Exception as e:
+            return False, str(e)
 
 
 class LocalVoiceDaemon:
@@ -121,6 +179,37 @@ class LocalVoiceDaemon:
         return int((time.perf_counter() - t0) * 1000)
 
     def _omni(self, *args: str) -> None:
+        """优先经复用 HTTP/1.1 Keep-Alive 直连控制 ESP32（~5ms，免每次 fork 子进程），仅 speak 走 Go 流式流水线。"""
+        if not args:
+            return
+        cmd = args[0]
+        try:
+            if cmd == "stop-audio":
+                self.http.get_json("/api/audio/stop", timeout=3.0)
+                return
+            if cmd == "oled":
+                q: dict[str, str] = {}
+                i = 1
+                while i + 1 < len(args):
+                    k, v = args[i].lstrip("-"), args[i + 1]
+                    q[k] = v
+                    i += 2
+                self.http.get_json("/api/oled?" + urllib.parse.urlencode(q), timeout=3.0)
+                return
+            if cmd == "led" and len(args) >= 2:
+                q = {"mode": args[1]}
+                i = 2
+                while i + 1 < len(args):
+                    k = args[i].lstrip("-").replace("-", "_")
+                    q[k] = args[i + 1]
+                    i += 2
+                self.http.get_json("/api/led?" + urllib.parse.urlencode(q), timeout=3.0)
+                return
+            if cmd == "tone" and len(args) >= 2:
+                self.http.get_json("/api/audio/tone?" + urllib.parse.urlencode({"preset": args[1]}), timeout=4.0)
+                return
+        except Exception:
+            pass
         subprocess.run([self.phone_bin, "omni", "--host", self.host, *args], capture_output=True, text=True, timeout=35.0)
 
     def _append_log(self, entry: dict) -> None:
@@ -170,13 +259,8 @@ class LocalVoiceDaemon:
             rms, peak = 999.0, 12000
         else:
             if from_ptt:
-                # F4: TOUCH 松手已完成录音，直接秒拉 PSRAM WAV
-                rec = subprocess.run(
-                    [self.phone_bin, "omni", "--host", self.host, "ptt-wav", "--out", wav_path],
-                    capture_output=True,
-                    text=True,
-                    timeout=15.0,
-                )
+                # F4: TOUCH 松手已完成录音，走复用 Keep-Alive TCP 直拉 PSRAM WAV（零 fork）
+                ok, err = self.http.download_file("/api/audio/ptt_wav", wav_path, timeout=15.0)
             else:
                 # F2: 进入聆听态（若由片上 WakeNet9 唤醒则不再重复响叮声，直接开始自动静音停录）
                 if not trigger_source.startswith("wakenet:"):
@@ -186,23 +270,17 @@ class LocalVoiceDaemon:
                     self._omni("oled", "--emotion", "listening", "--title", "小胖在听", "--l1", mode_hint)
                     self._omni("tone", "notify")
 
-                rec_cmd = [
-                    self.phone_bin,
-                    "omni",
-                    "--host",
-                    self.host,
-                    "record",
-                    "--sec",
-                    str(self.record_sec),
-                    "--out",
-                    wav_path,
-                ]
+                q = {"sec": f"{self.record_sec:.1f}"}
                 if self.auto_stop:
-                    rec_cmd.extend(["--auto-stop", "--silence-ms", str(self.silence_ms)])
-                rec = subprocess.run(rec_cmd, capture_output=True, text=True, timeout=self.record_sec + 14.0)
+                    q["auto_stop"] = "1"
+                    q["silence_ms"] = str(self.silence_ms)
+                ok, err = self.http.download_file(
+                    "/api/audio/record?" + urllib.parse.urlencode(q),
+                    wav_path,
+                    timeout=self.record_sec + 14.0,
+                )
 
-            if rec.returncode != 0:
-                err = rec.stderr.strip() or rec.stdout.strip()
+            if not ok:
                 self._omni("led", "breathe", "--r", "0", "--g", "180", "--b", "255", "--brightness", "36")
                 return {"ok": False, "error": f"录音失败: {err}"}
 
@@ -351,7 +429,7 @@ class LocalVoiceDaemon:
                 time.sleep(1.2)
                 continue
 
-            time.sleep(0.25)
+            time.sleep(0.08)
 
         self.router.stop_douyin()
         print("[STOP] 桌面语音交互守护进程已优雅退出。", flush=True)

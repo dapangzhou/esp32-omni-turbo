@@ -16,6 +16,7 @@ idf_component_register(
         app_update
         json
         bt
+        esp_hid
         esp_timer
         spiffs
         spi_flash

@@ -38,6 +38,7 @@ class AudioSrEngine {
   bool micReady = false;
   bool wakenetReady = false;
   volatile bool wakeEnabled = true;
+  volatile bool srPaused = false; // AI 联网/TTS 首句合成期间暂挂 MultiNet7，杜绝 Core 1 与 Flash Cache 踩踏
   std::string wakeModelName;
 
   int volume = 75;
@@ -57,8 +58,9 @@ class AudioSrEngine {
   uint32_t pttStartMs = 0;
   uint32_t pttDurationMs = 0;
 
-  // 唤醒词回调（在 fetch 任务触发，回调应轻量快速，重活交给独立 AI 任务）
+  // 唤醒词与 0ms 离线直达命令回调（在 fetch 任务触发，回调应轻量快速，重活交给独立 AI 任务）
   std::function<void()> onWakeWordDetected;
+  std::function<void(int cmdId, const std::string& phrase)> onOfflineCommand;
   std::function<void(const uint8_t* wav, size_t wavLen)> onWakeUtteranceReady;
 
   bool begin() {
@@ -182,7 +184,7 @@ class AudioSrEngine {
     if (preset == "boot") {
       playTone(523, 80); playTone(659, 80); playTone(784, 100); playTone(1047, 140);
     } else if (preset == "wake") {
-      playTone(880, 60); playTone(1319, 95);
+      playTone(988, 45); playTone(1319, 65);
     } else if (preset == "notify") {
       playTone(880, 70); vTaskDelay(pdMS_TO_TICKS(20)); playTone(1175, 100);
     } else if (preset == "ptt_start") {
@@ -451,16 +453,31 @@ class AudioSrEngine {
           }
           esp_mn_commands_alloc(mnHandle_, mnData_);
           esp_mn_commands_clear();
+          // 1..3 通用唤醒词（进入完整开放式对话）
           esp_mn_commands_add(1, "xiao pang");
           esp_mn_commands_add(2, "ni hao xiao pang");
           esp_mn_commands_add(3, "xiao pang xiao pang");
+          // 10..22 片上 0ms 一语直达离线高频指令（全以 xiao pang 开头防误触，跳过云端 STT/LLM 提速 >100x！）
+          esp_mn_commands_add(10, "xiao pang kai deng");
+          esp_mn_commands_add(11, "xiao pang guan deng");
+          esp_mn_commands_add(12, "xiao pang ji dian le");
+          esp_mn_commands_add(13, "xiao pang bao shi");
+          esp_mn_commands_add(14, "xiao pang cha tian qi");
+          esp_mn_commands_add(15, "xiao pang cai hong deng");
+          esp_mn_commands_add(16, "xiao pang sheng kong deng");
+          esp_mn_commands_add(17, "xiao pang hu xi deng");
+          esp_mn_commands_add(18, "xiao pang guan cai deng");
+          esp_mn_commands_add(19, "xiao pang da sheng dian");
+          esp_mn_commands_add(20, "xiao pang xiao sheng dian");
+          esp_mn_commands_add(21, "xiao pang jing yin");
+          esp_mn_commands_add(22, "xiao pang zi jian");
           esp_mn_error_t* errPhrases = esp_mn_commands_update();
           if (errPhrases && errPhrases->num > 0) {
             ESP_LOGW("SR", "MultiNet command parse warnings: %d", errPhrases->num);
           }
           mnChunkSize_ = mnHandle_->get_samp_chunksize(mnData_);
-          wakeModelName = std::string(mnName) + "(小胖/你好小胖)";
-          ESP_LOGI("SR", "MultiNet custom wake READY: model=%s chunk=%d phrases=[xiao pang, ni hao xiao pang, xiao pang xiao pang]",
+          wakeModelName = std::string(mnName) + "(小胖+13条0ms直达)";
+          ESP_LOGI("SR", "MultiNet custom wake+cmd READY: model=%s chunk=%d cmds=16",
                    mnName, mnChunkSize_);
         }
       }
@@ -475,7 +492,7 @@ class AudioSrEngine {
     cfg->vad_init = true;
     cfg->vad_mode = VAD_MODE_3;
     cfg->vad_min_speech_ms = 128;
-    cfg->vad_min_noise_ms = 850;
+    cfg->vad_min_noise_ms = 320; // 与应用层 300ms 组成 ~620ms 干脆断句，较原 1750ms 双重等待立省 1.13 秒！
     cfg->wakenet_init = false;
     cfg->memory_alloc_mode = AFE_MEMORY_ALLOC_MORE_PSRAM;
     cfg->afe_perferred_core = 1;
@@ -626,9 +643,13 @@ class AudioSrEngine {
             mnActiveUntilMs = 0;
             if (nowMs - lastWakeMs > 1500) {
               lastWakeMs = nowMs;
-              ESP_LOGI("SR", ">>> CUSTOM WAKE TRIGGERED! cmd=%d phrase='%s' prob=%.3f <<<", cmdId, phrase, (double)prob);
+              ESP_LOGI("SR", ">>> CUSTOM WAKE/CMD TRIGGERED! cmd=%d phrase='%s' prob=%.3f <<<", cmdId, phrase, (double)prob);
               abortPlayback(); // 唤醒瞬间毫秒级硬打断当前播报
-              if (onWakeWordDetected) onWakeWordDetected();
+              if (cmdId >= 10 && onOfflineCommand) {
+                onOfflineCommand(cmdId, phrase);
+              } else if (onWakeWordDetected) {
+                onWakeWordDetected();
+              }
               return true;
             }
           } else if (st == ESP_MN_STATE_TIMEOUT) {
@@ -650,9 +671,9 @@ class AudioSrEngine {
       bool isSpeech = (res->vad_state == VAD_SPEECH);
       uint32_t now = omni_millis();
 
-      // 1. 片上 MultiNet7 自定义中文唤醒词检测（「小胖」/「你好小胖」/「小胖小胖」）
-      // 仅在检测到人声及尾随 1.5s 窗口内运行 MultiNet 推理（自动预馈 vad_cache 防止首字被切头）
-      if (wakeEnabled && mnHandle_ && mnData_ && mnAcc && !wakeCapActive_ && !pttActive && !httpCapActive_ && res->data && samples > 0) {
+      // 1. 片上 MultiNet7 自定义中文唤醒词 + 0ms 离线直达命令检测
+      // AI 联网/合成首包期间通过 srPaused 暂挂推理，彻底避免与 TLS/offline_tts 争抢 Core 1 与 SPI Flash Cache
+      if (wakeEnabled && !srPaused && mnHandle_ && mnData_ && mnAcc && !wakeCapActive_ && !pttActive && !httpCapActive_ && res->data && samples > 0) {
         bool freshSpeech = false;
         if (isSpeech) {
           if (now > mnActiveUntilMs) {
@@ -726,9 +747,9 @@ class AudioSrEngine {
       }
     }
 
-    // C) 唤醒词后 VADNet1 自动断句录音（跳过前 280ms 避免录进提示音）
+    // C) 唤醒词后 VADNet1 自动断句录音（跳过前 170ms 避免录进提示音，静音 300ms 叠加 AFE 320ms = ~620ms 利落收尾）
     if (wakeCapActive_ && wakeCapBuf_) {
-      if (omni_millis() - wakeCapStartMs_ >= 280) {
+      if (omni_millis() - wakeCapStartMs_ >= 170) {
         int16_t* dst = (int16_t*)(wakeCapBuf_ + 44);
         uint32_t take = std::min<uint32_t>(samples, kMaxWakeCapSamples - wakeCapSamples_);
         if (take > 0) {
@@ -740,10 +761,10 @@ class AudioSrEngine {
           wakeCapSilenceSamples_ = 0;
         } else if (wakeCapSpeechSeen_) {
           wakeCapSilenceSamples_ += samples;
-          if (wakeCapSamples_ >= AUDIO_SAMPLE_RATE && wakeCapSilenceSamples_ >= (uint32_t)(0.9f * AUDIO_SAMPLE_RATE)) {
+          if (wakeCapSamples_ >= (AUDIO_SAMPLE_RATE / 2) && wakeCapSilenceSamples_ >= (uint32_t)(0.30f * AUDIO_SAMPLE_RATE)) {
             wakeCapActive_ = false; finishWakeNow = true; wakeTotalSamples = wakeCapSamples_;
           }
-        } else if (wakeCapSamples_ >= (uint32_t)(4.0f * AUDIO_SAMPLE_RATE)) {
+        } else if (wakeCapSamples_ >= (uint32_t)(3.5f * AUDIO_SAMPLE_RATE)) {
           wakeCapActive_ = false; finishWakeNow = true; wakeTotalSamples = wakeCapSamples_;
         }
         if (wakeCapSamples_ >= kMaxWakeCapSamples) {

@@ -133,7 +133,10 @@ class OledSsd1306 {
   void setPower(bool on) {
     lock();
     powerOn = on;
-    if (present) sendCmd(on ? 0xAF : 0xAE);
+    if (present) {
+      sendCmd(on ? 0xAF : 0xAE);
+      if (on) prevValid_ = false;
+    }
     unlock();
   }
 
@@ -282,6 +285,8 @@ class OledSsd1306 {
   i2c_master_dev_handle_t dev_ = nullptr;
   SemaphoreHandle_t mtx_ = nullptr;
   uint8_t fb_[128 * 8] = {0};
+  uint8_t prevFb_[128 * 8] = {0};
+  bool prevValid_ = false;
 
   uint32_t animFrame_ = 0;
   uint32_t lastAnimMs_ = 0;
@@ -481,14 +486,21 @@ class OledSsd1306 {
   void flush() {
     if (!present || !powerOn || !dev_) return;
     int pages = height / 8;
-    sendCmd(0x21); sendCmd(0x00); sendCmd((uint8_t)(width - 1));
-    sendCmd(0x22); sendCmd(0x00); sendCmd((uint8_t)(pages - 1));
-    // ESP-IDF i2c_master 支持一次性发送整帧（1 + 512 字节），比 Arduino 16B 分包快 5 倍！
-    uint8_t tx[1 + 128 * 8];
+    // 脏页差量刷新：只向 I2C 传输像素真正发生变化的 page（静止帧 0 字节，时钟秒跳仅 1 page = 3ms）
+    uint8_t tx[1 + 128];
     tx[0] = 0x40;
-    int total = width * pages;
-    memcpy(tx + 1, fb_, total);
-    i2c_master_transmit(dev_, tx, total + 1, 100);
+    for (int p = 0; p < pages; p++) {
+      const uint8_t* row = fb_ + p * width;
+      uint8_t* prev = prevFb_ + p * width;
+      if (prevValid_ && memcmp(row, prev, width) == 0) continue;
+      // 合并 6 字节地址指令为单次 I2C 事务，比 6 次 sendCmd 快 4x
+      uint8_t addrCmd[7] = {0x00, 0x21, 0x00, (uint8_t)(width - 1), 0x22, (uint8_t)p, (uint8_t)p};
+      i2c_master_transmit(dev_, addrCmd, sizeof(addrCmd), 50);
+      memcpy(tx + 1, row, width);
+      i2c_master_transmit(dev_, tx, width + 1, 80);
+      memcpy(prev, row, width);
+    }
+    prevValid_ = true;
   }
 
   void initPanel() {
@@ -509,5 +521,6 @@ class OledSsd1306 {
     sendCmd(inverted ? 0xA7 : 0xA6);
     sendCmd(0x2E);
     sendCmd(powerOn ? 0xAF : 0xAE);
+    prevValid_ = false;
   }
 };

@@ -281,15 +281,30 @@ func (r *Runner) ensureSerial() (string, error) {
 	return s, nil
 }
 
+func (r *Runner) screenDims() (int, int) {
+	if r.Dev != nil {
+		if info, err := r.Dev.Info(); err == nil && info.Width > 0 && info.Height > 0 {
+			return info.Width, info.Height
+		}
+	}
+	return 10000, 10000
+}
+
 func (r *Runner) doTap(x, y int, eng string) (map[string]any, error) {
 	t0 := time.Now()
 	switch eng {
 	case "esp32":
-		res, err := r.ESP.RPC(map[string]any{"cmd": "tap", "pts": []float64{float64(x), float64(y)}}, 8*time.Second)
+		w, h := r.screenDims()
+		res, err := r.ESP.RPC(map[string]any{
+			"cmd":    "tap",
+			"pts":    []float64{float64(x), float64(y)},
+			"width":  w,
+			"height": h,
+		}, 8*time.Second)
 		if err != nil {
 			return nil, err
 		}
-		if res["status"] != "ok" {
+		if res["status"] != "ok" && res["ok"] != true {
 			return nil, fmt.Errorf("ESP32 点击失败: %v", res)
 		}
 		return map[string]any{"ok": true, "engine": "esp32", "x": x, "y": y, "elapsed_ms": time.Since(t0).Milliseconds()}, nil
@@ -337,15 +352,19 @@ func (r *Runner) doSwipe(x1, y1, x2, y2, dur int, eng string) (map[string]any, e
 	t0 := time.Now()
 	switch eng {
 	case "esp32":
+		w, h := r.screenDims()
 		res, err := r.ESP.RPC(map[string]any{
-			"cmd":   "swipe",
-			"pts":   []float64{float64(x1), float64(y1), float64(x2), float64(y2)},
-			"flick": dur <= 200,
+			"cmd":    "swipe",
+			"pts":    []float64{float64(x1), float64(y1), float64(x2), float64(y2)},
+			"width":  w,
+			"height": h,
+			"dur_ms": dur,
+			"flick":  dur <= 200,
 		}, 8*time.Second)
 		if err != nil {
 			return nil, err
 		}
-		if res["status"] != "ok" {
+		if res["status"] != "ok" && res["ok"] != true {
 			return nil, fmt.Errorf("ESP32 滑动失败: %v", res)
 		}
 		return map[string]any{"ok": true, "engine": "esp32", "elapsed_ms": time.Since(t0).Milliseconds()}, nil

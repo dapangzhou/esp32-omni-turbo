@@ -95,9 +95,14 @@ class RgbLedController {
 
   void applyColor(uint8_t cr, uint8_t cg, uint8_t cb) {
     if (!strip_) return;
+    if (lastOutValid_ && cr == lastOutR_ && cg == lastOutG_ && cb == lastOutB_) return;
+    lastOutR_ = cr; lastOutG_ = cg; lastOutB_ = cb; lastOutValid_ = true;
     led_strip_set_pixel(strip_, 0, cr, cg, cb);
     led_strip_refresh(strip_);
   }
+
+  uint8_t lastOutR_ = 0, lastOutG_ = 0, lastOutB_ = 0;
+  bool lastOutValid_ = false;
 
   static void hsvToRgb(uint8_t h, uint8_t& rr, uint8_t& gg, uint8_t& bb) {
     uint8_t region = h / 43;

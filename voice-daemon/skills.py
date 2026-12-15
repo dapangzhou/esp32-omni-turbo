@@ -15,11 +15,13 @@ skills.py — 本地化桌面语音交互意图路由 + 开放式多轮 AI 对�
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import re
 import signal
 import subprocess
+import time
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
@@ -174,6 +176,7 @@ class OpenAICompatChatClient:
         self.max_turns = max(1, max_turns)
         self.history: list[dict[str, str]] = []
         self._session_seq = 1
+        self._preferred_proxy_idx = 0  # 记住上次通畅通道（0=直连, 1=7897代理），避免每次盲试超时
 
     @property
     def enabled(self) -> bool:
@@ -208,13 +211,17 @@ class OpenAICompatChatClient:
 
         payload = json.dumps(body_obj).encode("utf-8")
 
+        proxy_candidates = ({}, {"http": "http://127.0.0.1:7897", "https": "http://127.0.0.1:7897"})
+        order = (self._preferred_proxy_idx, 1 - self._preferred_proxy_idx)
         last_err: Exception | None = None
-        for proxies in ({}, {"http": "http://127.0.0.1:7897", "https": "http://127.0.0.1:7897"}):
+        for idx in order:
+            proxies = proxy_candidates[idx]
             try:
                 req = urllib.request.Request(self.base_url, data=payload, headers=headers, method="POST")
                 opener = urllib.request.build_opener(urllib.request.ProxyHandler(proxies))
                 with opener.open(req, timeout=timeout) as resp:
                     data = json.loads(resp.read().decode("utf-8"))
+                self._preferred_proxy_idx = idx
                 reply = sanitize_for_tts(data["choices"][0]["message"]["content"])
                 if reply:
                     self.history.append({"role": "user", "content": user_text})
@@ -227,8 +234,12 @@ class OpenAICompatChatClient:
         raise RuntimeError(f"AI 对话接口不可达: {last_err}")
 
 
+_WEATHER_CACHE: dict[str, tuple[float, dict[str, Any], str]] = {}
+_WEATHER_TTL_SEC = 600.0
+
+
 def fetch_open_meteo_weather(city: str = "乐清", day_offset: int = 0) -> dict[str, Any]:
-    """通过 Open-Meteo 获取实时及未来 3 天天气（零 API Key，优先直连失败自动切 7897 代理）。"""
+    """通过 Open-Meteo 获取实时及未来 3 天天气（零 API Key + 10 分钟城市内存 TTL 缓存，优先直连失败自动切 7897 代理）。"""
     lat, lon, ascii_name = CITY_COORDS.get(city, (28.1128, 120.9867, "Yueqing"))
     day_offset = max(0, min(2, day_offset))
 
@@ -243,22 +254,28 @@ def fetch_open_meteo_weather(city: str = "乐清", day_offset: int = 0) -> dict[
                 last_err = e
         raise RuntimeError(f"天气接口不可达: {last_err}")
 
-    if city not in CITY_COORDS:
-        q = urllib.parse.quote(city)
-        geo = _get_json(f"https://geocoding-api.open-meteo.com/v1/search?name={q}&count=1&language=zh&format=json")
-        results = geo.get("results") or []
-        if results:
-            lat = float(results[0]["latitude"])
-            lon = float(results[0]["longitude"])
-            ascii_name = str(results[0].get("name") or city)[:10]
+    now_mono = time.monotonic()
+    cached = _WEATHER_CACHE.get(city)
+    if cached is not None and (now_mono - cached[0]) < _WEATHER_TTL_SEC:
+        data, ascii_name = cached[1], cached[2]
+    else:
+        if city not in CITY_COORDS:
+            q = urllib.parse.quote(city)
+            geo = _get_json(f"https://geocoding-api.open-meteo.com/v1/search?name={q}&count=1&language=zh&format=json")
+            results = geo.get("results") or []
+            if results:
+                lat = float(results[0]["latitude"])
+                lon = float(results[0]["longitude"])
+                ascii_name = str(results[0].get("name") or city)[:10]
 
-    url = (
-        f"https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}"
-        "&current=temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m"
-        "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max"
-        "&timezone=Asia%2FShanghai&forecast_days=3"
-    )
-    data = _get_json(url)
+        url = (
+            f"https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}"
+            "&current=temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m"
+            "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max"
+            "&timezone=Asia%2FShanghai&forecast_days=3"
+        )
+        data = _get_json(url)
+        _WEATHER_CACHE[city] = (now_mono, data, ascii_name)
     cur = data["current"]
     daily = data["daily"]
 
@@ -344,6 +361,7 @@ class VoiceSkillRouter:
         self.omni_host = omni_host
         self.phone_bin = phone_bin
         self.dry_run = dry_run
+        self._custom_runner = runner is not None
         self._runner = runner or self._default_runner
         self._douyin_proc: subprocess.Popen[str] | None = None
         self.enable_llm = enable_llm
@@ -356,7 +374,57 @@ class VoiceSkillRouter:
         return p.returncode, p.stdout.strip(), p.stderr.strip()
 
     def _omni(self, *args: str) -> tuple[int, str, str]:
+        # 生产模式下直接 HTTP 直连 ESP32（免每次 fork 子进程），单测/dry_run 保留原 runner 契约
+        if not self._custom_runner and not self.dry_run and args:
+            path = self._map_omni_rest_path(args)
+            if path:
+                try:
+                    conn = http.client.HTTPConnection(self.omni_host, 80, timeout=15.0)
+                    conn.request("GET", path)
+                    resp = conn.getresponse()
+                    body = resp.read().decode("utf-8", errors="replace")
+                    conn.close()
+                    return (0 if resp.status < 400 else 1), body, ""
+                except Exception:
+                    pass
         return self._runner([self.phone_bin, "omni", "--host", self.omni_host, *args])
+
+    @staticmethod
+    def _map_omni_rest_path(args: tuple[str, ...]) -> str:
+        cmd = args[0]
+        if cmd == "lamp" and len(args) >= 2:
+            q = {"on": "1" if args[1] == "on" else "0"}
+            if "--duty" in args:
+                idx = args.index("--duty")
+                if idx + 1 < len(args):
+                    q["duty"] = args[idx + 1]
+            return "/api/lamp?" + urllib.parse.urlencode(q)
+        if cmd == "led" and len(args) >= 2:
+            q = {"mode": args[1]}
+            i = 2
+            while i + 1 < len(args):
+                q[args[i].lstrip("-").replace("-", "_")] = args[i + 1]
+                i += 2
+            return "/api/led?" + urllib.parse.urlencode(q)
+        if cmd == "volume" and len(args) >= 2:
+            return "/api/audio/volume?" + urllib.parse.urlencode({"value": args[1]})
+        if cmd == "oled":
+            q = {}
+            i = 1
+            while i + 1 < len(args):
+                q[args[i].lstrip("-")] = args[i + 1]
+                i += 2
+            return "/api/oled?" + urllib.parse.urlencode(q)
+        if cmd == "selftest":
+            return "/api/selftest"
+        if cmd == "loopback":
+            sec = "3"
+            if "--sec" in args:
+                idx = args.index("--sec")
+                if idx + 1 < len(args):
+                    sec = args[idx + 1]
+            return "/api/audio/loopback?" + urllib.parse.urlencode({"sec": sec})
+        return ""
 
     def _phone(self, *args: str) -> tuple[int, str, str]:
         rc, out, err = self._runner([self.phone_bin, *args])

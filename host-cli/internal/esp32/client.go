@@ -10,11 +10,14 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"phone-turbo/internal/omni"
 )
 
-// Client 直连 esp32agent daemon Unix Socket（免启动 CLI 进程）。
+// Client 直连 ESP32-Omni HTTP BLE HID 通道（优先）或旧版 esp32agent daemon Unix Socket。
 type Client struct {
 	SockPath string
+	Omni     *omni.Client
 }
 
 // NewClient 创建 ESP32-S3 物理蓝牙触控笔客户端。
@@ -22,15 +25,32 @@ func NewClient() *Client {
 	home, _ := os.UserHomeDir()
 	return &Client{
 		SockPath: filepath.Join(home, "Library", "Application Support", "esp32agent", "daemon.sock"),
+		Omni:     omni.NewClient(""),
 	}
 }
 
-// InfoQuick 350ms 快速探活（用于 status 并发探测，绝不阻塞 8 秒）。
+// InfoQuick 350ms 快速探活（优先探测 ESP32-Omni BLE HID，兼容旧版 esp32agent）。
 func (c *Client) InfoQuick() map[string]any {
+	if c.Omni != nil {
+		if st, err := c.Omni.Hid(map[string]string{"action": "status"}); err == nil {
+			conn, _ := st["connected"].(bool)
+			status := "standby"
+			if conn {
+				status = "online"
+			}
+			return map[string]any{
+				"status":    status,
+				"mode":      "esp32-omni-hid",
+				"host":      c.Omni.Host,
+				"connected": conn,
+				"hid":       st,
+			}
+		}
+	}
 	if _, err := os.Stat(c.SockPath); err != nil {
 		return map[string]any{
 			"status": "offline",
-			"hint":   "esp32agent daemon 未运行（物理蓝牙笔模式按需使用，不影响 L5 极速引擎）",
+			"hint":   "ESP32-Omni 与 esp32agent 均不可达",
 		}
 	}
 	res, err := c.rpcSocket(map[string]any{"cmd": "info"}, 100*time.Millisecond)
@@ -38,21 +58,95 @@ func (c *Client) InfoQuick() map[string]any {
 		return map[string]any{
 			"status": "offline",
 			"error":  err.Error(),
-			"hint":   "若需恢复 ESP32 物理蓝牙触控笔，请在 macOS 顶部菜单栏开关一次蓝牙刷新缓存后再测",
+			"hint":   "若需恢复 ESP32 物理蓝牙触控笔，请检查 ESP32 Wi-Fi 与蓝牙配对状态",
 		}
 	}
 	return res
 }
 
-// RPC 向 ESP32-S3 发送物理操控指令（tap / swipe / button / keys / text / info）。
+// RPC 向 ESP32-S3 发送物理操控指令（tap / swipe / button / keys / text / info），优先经 ESP32-Omni /api/hid。
 func (c *Client) RPC(payload map[string]any, timeout time.Duration) (map[string]any, error) {
+	if c.Omni != nil {
+		if res, err := c.rpcOmniHid(payload); err == nil {
+			return res, nil
+		}
+	}
 	if _, err := os.Stat(c.SockPath); err == nil {
 		if res, err := c.rpcSocket(payload, timeout); err == nil {
 			return res, nil
 		}
 	}
-	// Socket 不存在或失效时，显式 --esp32 操作才走 CLI 回退
 	return c.fallbackCLI(payload)
+}
+
+func (c *Client) rpcOmniHid(payload map[string]any) (map[string]any, error) {
+	cmdName, _ := payload["cmd"].(string)
+	wrap := func(res map[string]any, err error) (map[string]any, error) {
+		if err != nil {
+			return nil, err
+		}
+		if ok, _ := res["ok"].(bool); ok {
+			res["status"] = "ok"
+		}
+		return res, nil
+	}
+	scaleX, scaleY := toFloat(payload["width"]), toFloat(payload["height"])
+	if scaleX <= 0 {
+		scaleX = 10000.0
+	}
+	if scaleY <= 0 {
+		scaleY = 10000.0
+	}
+	switch cmdName {
+	case "info":
+		return wrap(c.Omni.Hid(map[string]string{"action": "status"}))
+	case "tap":
+		pts := toFloats(payload["pts"])
+		if len(pts) < 2 {
+			return nil, fmt.Errorf("tap 缺少坐标")
+		}
+		nx, ny := pts[0]/scaleX, pts[1]/scaleY
+		if pts[0] <= 1.0 && pts[1] <= 1.0 {
+			nx, ny = pts[0], pts[1]
+		}
+		return wrap(c.Omni.Hid(map[string]string{"action": "tap", "nx": fmt.Sprintf("%.4f", nx), "ny": fmt.Sprintf("%.4f", ny)}))
+	case "swipe":
+		pts := toFloats(payload["pts"])
+		if len(pts) < 4 {
+			return nil, fmt.Errorf("swipe 缺少坐标")
+		}
+		sx, sy := scaleX, scaleY
+		if pts[0] <= 1.0 && pts[1] <= 1.0 && pts[2] <= 1.0 && pts[3] <= 1.0 {
+			sx, sy = 1.0, 1.0
+		}
+		params := map[string]string{
+			"action": "swipe",
+			"nx1":    fmt.Sprintf("%.4f", pts[0]/sx),
+			"ny1":    fmt.Sprintf("%.4f", pts[1]/sy),
+			"nx2":    fmt.Sprintf("%.4f", pts[2]/sx),
+			"ny2":    fmt.Sprintf("%.4f", pts[3]/sy),
+		}
+		if dur := toFloat(payload["dur_ms"]); dur > 0 {
+			params["dur_ms"] = fmt.Sprintf("%d", int(dur))
+		}
+		return wrap(c.Omni.Hid(params))
+	case "button", "keys":
+		k := strings.ToLower(strings.TrimSpace(fmt.Sprint(payload["text"])))
+		actMap := map[string]string{
+			"home": "home", "back": "back", "esc": "back", "enter": "enter",
+			"recent": "recent", "vol_up": "vol_up", "volume_up": "vol_up",
+			"vol_down": "vol_down", "volume_down": "vol_down", "play": "play",
+		}
+		act, ok := actMap[k]
+		if !ok {
+			return nil, fmt.Errorf("不支持的按键: %s", k)
+		}
+		return wrap(c.Omni.Hid(map[string]string{"action": act}))
+	case "text":
+		return wrap(c.Omni.Hid(map[string]string{"action": "text", "text": fmt.Sprint(payload["text"])}))
+	default:
+		return nil, fmt.Errorf("不支持的 omni hid 命令: %s", cmdName)
+	}
 }
 
 func (c *Client) rpcSocket(payload map[string]any, timeout time.Duration) (map[string]any, error) {
@@ -120,4 +214,17 @@ func toFloats(v any) []float64 {
 		return s
 	}
 	return nil
+}
+
+func toFloat(v any) float64 {
+	switch n := v.(type) {
+	case float64:
+		return n
+	case int:
+		return float64(n)
+	case int64:
+		return float64(n)
+	default:
+		return 0
+	}
 }

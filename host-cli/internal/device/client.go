@@ -29,7 +29,7 @@ const (
 	RemoteHashPath  = "/data/local/tmp/phone-turbo-server.sha256"
 	RemoteLogPath   = "/data/local/tmp/phone-turbo.log"
 	AbstractSock    = "phone_turbo"
-	ExpectedVersion = "2.0.0-L5"
+	ExpectedVersion = "2.1.0-L5"
 )
 
 // Node 表示屏幕上的一个 UI 控件节点。
@@ -187,9 +187,10 @@ func (c *Client) EnsureReady(forceRestart bool) error {
 		_, _ = c.adbCli.Shell(c.serial, fmt.Sprintf("printf '%s' > %s", wantHash, RemoteHashPath), 3*time.Second)
 	}
 
-	// 清理旧实例并后台拉起常驻进程
+	// 清理旧实例并后台拉起常驻进程（使用 setsid + 短暂留白避免 Android adbd PTY 瞬退发 SIGHUP 误杀）
 	_, _ = c.adbCli.Shell(c.serial, "pkill -f '[P]honeTurboServer' 2>/dev/null || true", 3*time.Second)
-	startCmd := fmt.Sprintf("CLASSPATH=%s nohup app_process / PhoneTurboServer %s </dev/null >%s 2>&1 &",
+	time.Sleep(150 * time.Millisecond)
+	startCmd := fmt.Sprintf("setsid sh -c 'CLASSPATH=%s app_process / PhoneTurboServer %s </dev/null >%s 2>&1' </dev/null >/dev/null 2>&1 & sleep 0.25",
 		RemoteDexPath, AbstractSock, RemoteLogPath)
 	if _, err := c.adbCli.Shell(c.serial, startCmd, 4*time.Second); err != nil {
 		return fmt.Errorf("拉起 PhoneTurboServer 失败: %w", err)

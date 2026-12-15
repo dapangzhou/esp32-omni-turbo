@@ -44,7 +44,7 @@ import java.util.concurrent.Executors;
  * </ul>
  */
 public class PhoneTurboServer {
-    public static final String VERSION = "2.0.0-L5";
+    public static final String VERSION = "2.1.0-L5";
     public static final String SOCKET_NAME = "phone_turbo";
 
     private static final int INJECT_MODE_ASYNC = 0;
@@ -73,6 +73,8 @@ public class PhoneTurboServer {
 
     private int cachedWidth = 1216;
     private int cachedHeight = 2640;
+    private volatile long lastDisplayRefreshMs = 0L;
+    private final ThreadLocal<ByteArrayOutputStream> shotBuf = ThreadLocal.withInitial(() -> new ByteArrayOutputStream(131072));
 
     public static void main(String[] args) {
         try {
@@ -266,7 +268,11 @@ public class PhoneTurboServer {
                         + ",\"uptime_ms\":" + (System.currentTimeMillis() - startTimeMs) + "}";
 
             case "INFO": {
-                refreshDisplaySize();
+                long nowMs = SystemClock.uptimeMillis();
+                if (cachedWidth <= 0 || cachedHeight <= 0 || nowMs - lastDisplayRefreshMs > 10000L) {
+                    refreshDisplaySize();
+                    lastDisplayRefreshMs = nowMs;
+                }
                 boolean awake = isScreenInteractive();
                 String pkg = getCurrentPackage();
                 return "{\"ok\":true,\"version\":" + jsonStr(VERSION)
@@ -374,7 +380,7 @@ public class PhoneTurboServer {
                                 + ",\"error\":" + jsonStr("等待控件超时(" + timeoutMs + "ms): " + keyword)
                                 + ",\"elapsed_ms\":" + elapsedMs(t0) + "}";
                     }
-                    Thread.sleep(35);
+                    Thread.sleep(15);
                 }
             }
 
@@ -395,7 +401,7 @@ public class PhoneTurboServer {
                                 + ",\"error\":" + jsonStr("等待控件消失超时(" + timeoutMs + "ms): " + keyword)
                                 + ",\"elapsed_ms\":" + elapsedMs(t0) + "}";
                     }
-                    Thread.sleep(45);
+                    Thread.sleep(20);
                 }
             }
 
@@ -488,8 +494,9 @@ public class PhoneTurboServer {
             KeyCharacterMap kcm = KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD);
             KeyEvent[] events = kcm.getEvents(text.toCharArray());
             if (events != null) {
-                for (KeyEvent ev : events) {
-                    injectEvent(ev, INJECT_MODE_WAIT_FOR_FINISH);
+                for (int i = 0; i < events.length; i++) {
+                    int mode = (i == events.length - 1) ? INJECT_MODE_WAIT_FOR_FINISH : INJECT_MODE_ASYNC;
+                    injectEvent(events[i], mode);
                 }
                 return "keychar";
             }
@@ -745,7 +752,8 @@ public class PhoneTurboServer {
                 target = Bitmap.createScaledBitmap(bmp, nw, nh, true);
             }
             try {
-                ByteArrayOutputStream bos = new ByteArrayOutputStream(65536);
+                ByteArrayOutputStream bos = shotBuf.get();
+                bos.reset();
                 target.compress(Bitmap.CompressFormat.JPEG, Math.max(10, Math.min(100, quality)), bos);
                 return bos.toByteArray();
             } finally {

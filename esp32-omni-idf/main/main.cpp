@@ -21,6 +21,7 @@
 #include "freertos/task.h"
 #include "freertos/queue.h"
 #include "esp_log.h"
+#include "esp_random.h"
 #include "esp_system.h"
 #include "esp_chip_info.h"
 #include "esp_flash.h"
@@ -68,9 +69,16 @@ static std::string gOledPowerState = "active";
 static uint32_t gDashReturnAtMs = 0;
 static std::string gCachedI2cJson = "[\"0x3c\"]";
 
-// 异步 AI 独立对话队列（支持 WAV 语音轮次与文本测试轮次）
+// 纯蓝牙脱机自动刷抖音状态机（不点赞、不关注、随机 3~10 秒间隔）
+static volatile bool gBleDouyinRunning = false;
+static uint32_t gBleDouyinEndMs = 0;
+static uint32_t gBleDouyinNextSwipeMs = 0;
+static int gBleDouyinCount = 0;
+
+// 异步 AI 独立对话队列（支持 WAV 语音轮次、文本/0ms离线直达指令、以及唤醒瞬间 TLS 预热）
+enum AiJobType : uint8_t { AI_JOB_WAV = 0, AI_JOB_TEXT = 1, AI_JOB_PREWARM = 2 };
 struct AiJob {
-  bool isText;
+  AiJobType type;
   uint8_t* wavCopy;
   size_t wavLen;
   char text[256];
@@ -270,6 +278,7 @@ static LocalSkillCallbacks makeSkillCallbacks() {
     gRgb.flashTest();
     gAudio.playPreset("boot");
   };
+  cb.setSrPaused = [](bool paused) { gAudio.srPaused = paused; };
   cb.beginAudioStream = []() -> uint32_t { return gAudio.beginStream(true); };
   cb.pushAudioStream = [](const uint8_t* data, size_t len, uint32_t gen) -> size_t {
     return gAudio.pushStreamPcm(data, len, gen);
@@ -282,22 +291,65 @@ static LocalSkillCallbacks makeSkillCallbacks() {
       []() -> uint32_t { return gAudio.beginStream(true); },
       [](const uint8_t* d, size_t n, uint32_t g) -> size_t { return gAudio.pushStreamPcm(d, n, g); },
       [](uint32_t g) -> bool { return g == gAudio.streamGen; },
-      2
+      3
     );
+  };
+  cb.speakOfflineAppend = [](const std::string& text, uint32_t gen) -> bool {
+    if (!gOfflineTts.ready) return false;
+    return gOfflineTts.speakAppend(
+      text,
+      gen,
+      [](const uint8_t* d, size_t n, uint32_t g) -> size_t { return gAudio.pushStreamPcm(d, n, g); },
+      [](uint32_t g) -> bool { return g == gAudio.streamGen; },
+      3
+    );
+  };
+  cb.isBleConnected = []() -> bool { return gBleHid.connected; };
+  cb.hidAction = [](const std::string& act) -> bool {
+    if (!gBleHid.connected) return false;
+    if (act == "home") return gBleHid.sendHome();
+    if (act == "back") return gBleHid.sendBack();
+    if (act == "recent") return gBleHid.sendRecent();
+    if (act == "play") return gBleHid.sendConsumer(0x00CD);
+    if (act == "next") return gBleHid.sendConsumer(0x00B5);
+    if (act == "prev") return gBleHid.sendConsumer(0x00B6);
+    if (act == "vol_up") return gBleHid.sendConsumer(0x00E9);
+    if (act == "vol_down") return gBleHid.sendConsumer(0x00EA);
+    if (act == "mute") return gBleHid.sendConsumer(0x00E2);
+    if (act == "swipe_up") return gBleHid.swipeNormalized(0.52f, 0.78f, 0.48f, 0.22f, 220);
+    if (act == "swipe_down") return gBleHid.swipeNormalized(0.50f, 0.25f, 0.50f, 0.78f, 220);
+    return false;
+  };
+  cb.toggleAutoDouyin = [](bool start, int minutes) -> int {
+    if (start) {
+      gBleDouyinCount = 0;
+      gBleDouyinRunning = true;
+      uint32_t now = omni_millis();
+      gBleDouyinEndMs = now + (uint32_t)std::max(1, std::min(60, minutes)) * 60000UL;
+      gBleDouyinNextSwipeMs = now + 2000;
+      return 0;
+    }
+    int c = gBleDouyinCount;
+    gBleDouyinRunning = false;
+    return c;
   };
   return cb;
 }
 
-// 独立 AI 对话后台任务（高栈 16 KB PSRAM 专跑 HTTPS TLS + JSON + 流式 TTS，完全不阻塞按键/屏幕/HTTP）
+// 独立 AI 对话后台任务（高优先级 5 + 16 KB PSRAM 栈，彻底免被后台 SR 任务抢占饿死）
 static void standaloneAiTask(void* arg) {
   (void)arg;
   LocalSkillCallbacks cb = makeSkillCallbacks();
   AiJob job = {};
   while (true) {
     if (xQueueReceive(gAiQueue, &job, portMAX_DELAY) == pdTRUE) {
+      if (job.type == AI_JOB_PREWARM) {
+        gAi.prewarmConnection(cb);
+        continue;
+      }
       gRgb.set("solid", 255, 180, 0, 42);
       bool ok = false;
-      if (job.isText) {
+      if (job.type == AI_JOB_TEXT) {
         ok = gAi.handleTextTurn(job.text, cb);
       } else if (job.wavCopy && job.wavLen > 44) {
         ok = gAi.handleWavTurn(job.wavCopy, job.wavLen, cb);
@@ -314,7 +366,7 @@ static void standaloneAiTask(void* arg) {
 }
 
 static void onWifiOnline() {
-  esp_coex_preference_set(ESP_COEX_PREFER_WIFI);
+  esp_coex_preference_set(ESP_COEX_PREFER_BALANCE);
   if (gWifi.apMode) gWifi.stopCaptiveAp();
   mdns_free();
   if (mdns_init() == ESP_OK) {
@@ -500,7 +552,7 @@ static esp_err_t hPlayPcm(httpd_req_t* req) {
   httpd_req_get_hdr_value_str(req, "Content-Type", ct, sizeof(ct));
   bool isMultipart = (strstr(ct, "multipart/") != nullptr);
 
-  uint8_t* buf = (uint8_t*)heap_caps_malloc(2048, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  uint8_t* buf = (uint8_t*)heap_caps_malloc(8192, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   if (!buf) return sendJson(req, 500, "{\"ok\":false,\"error\":\"oom\"}");
   size_t pushed = 0;
   bool aborted = false;
@@ -509,7 +561,7 @@ static esp_err_t hPlayPcm(httpd_req_t* req) {
 
   int remaining = req->content_len;
   while (remaining > 0) {
-    int r = httpd_req_recv(req, (char*)buf, std::min<int>(2048, remaining));
+    int r = httpd_req_recv(req, (char*)buf, std::min<int>(8192, remaining));
     if (r <= 0) { if (r == HTTPD_SOCK_ERR_TIMEOUT) continue; break; }
     remaining -= r;
     const uint8_t* ptr = buf;
@@ -608,17 +660,35 @@ static esp_err_t hEvents(httpd_req_t* req) {
 static esp_err_t hHid(httpd_req_t* req) {
   touchActivity();
   std::string act = getQueryParam(req, "action", "status");
+  if (act == "status") return sendJson(req, 200, gBleHid.debugJson());
   if (act == "enable") { gBleHid.begin(); return sendJson(req, 200, "{\"ok\":true,\"enabled\":true}"); }
   if (!gBleHid.connected) return sendJson(req, 400, "{\"ok\":false,\"error\":\"BLE HID not connected\"}");
   bool ok = false;
-  if (act == "tap") ok = gBleHid.tapNormalized(strtof(getQueryParam(req, "nx", "0.5").c_str(), nullptr), strtof(getQueryParam(req, "ny", "0.5").c_str(), nullptr), getQueryInt(req, "hold_ms", 35));
-  else if (act == "text") ok = gBleHid.typeAscii(getQueryParam(req, "text", ""));
-  else if (act == "home") ok = gBleHid.sendConsumer(0x0223);
-  else if (act == "back") ok = gBleHid.sendConsumer(0x0224);
+  if (act == "tap") {
+    ok = gBleHid.tapNormalized(strtof(getQueryParam(req, "nx", "0.5").c_str(), nullptr),
+                               strtof(getQueryParam(req, "ny", "0.5").c_str(), nullptr),
+                               getQueryInt(req, "hold_ms", 40));
+  } else if (act == "swipe") {
+    ok = gBleHid.swipeNormalized(strtof(getQueryParam(req, "nx1", "0.5").c_str(), nullptr),
+                                 strtof(getQueryParam(req, "ny1", "0.78").c_str(), nullptr),
+                                 strtof(getQueryParam(req, "nx2", "0.5").c_str(), nullptr),
+                                 strtof(getQueryParam(req, "ny2", "0.22").c_str(), nullptr),
+                                 getQueryInt(req, "dur_ms", 220));
+  } else if (act == "scroll") {
+    ok = gBleHid.scrollWheel(getQueryInt(req, "delta", -3));
+  } else if (act == "text") ok = gBleHid.typeAscii(getQueryParam(req, "text", ""));
+  else if (act == "home") ok = gBleHid.sendHome();
+  else if (act == "back") ok = gBleHid.sendBack();
+  else if (act == "recent") ok = gBleHid.sendRecent();
+  else if (act == "enter") ok = gBleHid.sendKey(0x28);
   else if (act == "vol_up") ok = gBleHid.sendConsumer(0x00E9);
   else if (act == "vol_down") ok = gBleHid.sendConsumer(0x00EA);
+  else if (act == "mute") ok = gBleHid.sendConsumer(0x00E2);
   else if (act == "play") ok = gBleHid.sendConsumer(0x00CD);
-  return sendJson(req, 200, "{\"ok\":" + std::string(ok ? "true" : "false") + ",\"action\":\"" + act + "\"}");
+  else if (act == "next") ok = gBleHid.sendConsumer(0x00B5);
+  else if (act == "prev") ok = gBleHid.sendConsumer(0x00B6);
+  return sendJson(req, 200, "{\"ok\":" + std::string(ok ? "true" : "false")
+                  + ",\"action\":\"" + act + "\",\"last_rc\":" + std::to_string(gBleHid.lastNotifyRc) + "}");
 }
 
 static esp_err_t hWifi(httpd_req_t* req) {
@@ -689,7 +759,7 @@ static esp_err_t hAi(httpd_req_t* req) {
     if (gAi.busy) return sendJson(req, 409, "{\"ok\":false,\"error\":\"ai busy\"}");
     xSemaphoreTake(gAiSyncDoneSem, 0); // 清空残留信号
     AiJob job = {};
-    job.isText = true;
+    job.type = AI_JOB_TEXT;
     job.waitSync = true;
     snprintf(job.text, sizeof(job.text), "%s", text.c_str());
     if (xQueueSend(gAiQueue, &job, pdMS_TO_TICKS(500)) != pdTRUE) {
@@ -703,7 +773,10 @@ static esp_err_t hAi(httpd_req_t* req) {
     return sendJson(req, ok ? 200 : 500, "{\"ok\":" + std::string(ok ? "true" : "false")
                     + ",\"heard\":\"" + WifiPortalManager::escJson(text)
                     + "\",\"reply\":\"" + WifiPortalManager::escJson(gAi.lastReply)
-                    + "\",\"error\":\"" + WifiPortalManager::escJson(gAi.lastError) + "\"}");
+                    + "\",\"llm_ms\":" + std::to_string((unsigned)gAi.lastLlmMs)
+                    + ",\"tts_ms\":" + std::to_string((unsigned)gAi.lastTtsMs)
+                    + ",\"total_ms\":" + std::to_string((unsigned)gAi.lastTotalMs)
+                    + ",\"error\":\"" + WifiPortalManager::escJson(gAi.lastError) + "\"}");
   } else if (act == "wav_test" && req->method == HTTP_POST) {
     if (req->content_len <= 44 || req->content_len > 384 * 1024) {
       return sendJson(req, 400, "{\"ok\":false,\"error\":\"invalid wav size\"}");
@@ -724,7 +797,7 @@ static esp_err_t hAi(httpd_req_t* req) {
     }
     xSemaphoreTake(gAiSyncDoneSem, 0);
     AiJob job = {};
-    job.isText = false;
+    job.type = AI_JOB_WAV;
     job.wavCopy = wav;
     job.wavLen = (size_t)got;
     job.waitSync = true;
@@ -741,7 +814,13 @@ static esp_err_t hAi(httpd_req_t* req) {
                     + ",\"heard\":\"" + WifiPortalManager::escJson(gAi.lastHeard)
                     + "\",\"reply\":\"" + WifiPortalManager::escJson(gAi.lastReply)
                     + "\",\"tts_mode\":\"" + std::string(!gAi.cfg.ttsKey.empty() ? "cloud_tts" : (gOfflineTts.ready ? "offline_esp_tts" : "none"))
-                    + "\",\"error\":\"" + WifiPortalManager::escJson(gAi.lastError) + "\"}");
+                    + "\",\"stt_ms\":" + std::to_string((unsigned)gAi.lastSttMs)
+                    + ",\"llm_ms\":" + std::to_string((unsigned)gAi.lastLlmMs)
+                    + ",\"tts_ms\":" + std::to_string((unsigned)gAi.lastTtsMs)
+                    + ",\"total_ms\":" + std::to_string((unsigned)gAi.lastTotalMs)
+                    + ",\"wav_in_b\":" + std::to_string((unsigned long)gAi.lastWavInBytes)
+                    + ",\"wav_sent_b\":" + std::to_string((unsigned long)gAi.lastWavSentBytes)
+                    + ",\"error\":\"" + WifiPortalManager::escJson(gAi.lastError) + "\"}");
   }
   return sendJson(req, 400, "{\"ok\":false,\"error\":\"unknown ai action\"}");
 }
@@ -750,11 +829,13 @@ static esp_err_t hAi(httpd_req_t* req) {
 static esp_err_t hOta(httpd_req_t* req) {
   touchActivity();
   gAudio.abortPlayback();
+  gAudio.srPaused = true; // OTA 擦写 SPI Flash 期间暂停 MultiNet7，避免 Flash Cache 竞争导致升级变慢
   const esp_partition_t* updatePart = esp_ota_get_next_update_partition(nullptr);
-  if (!updatePart) return sendJson(req, 500, "{\"ok\":false,\"error\":\"no ota partition\"}");
+  if (!updatePart) { gAudio.srPaused = false; return sendJson(req, 500, "{\"ok\":false,\"error\":\"no ota partition\"}"); }
 
   esp_ota_handle_t otaHandle = 0;
   if (esp_ota_begin(updatePart, OTA_WITH_SEQUENTIAL_WRITES, &otaHandle) != ESP_OK) {
+    gAudio.srPaused = false;
     return sendJson(req, 500, "{\"ok\":false,\"error\":\"esp_ota_begin failed\"}");
   }
 
@@ -767,14 +848,14 @@ static esp_err_t hOta(httpd_req_t* req) {
   bool headerStripped = !isMultipart;
   std::string hdrAccum;
 
-  uint8_t* buf = (uint8_t*)heap_caps_malloc(4096, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  uint8_t* buf = (uint8_t*)heap_caps_malloc(16384, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   if (!buf) { esp_ota_abort(otaHandle); return sendJson(req, 500, "{\"ok\":false,\"error\":\"oom\"}"); }
   size_t written = 0, lastUi = 0;
   int remaining = req->content_len;
   esp_err_t writeErr = ESP_OK;
 
   while (remaining > 0) {
-    int r = httpd_req_recv(req, (char*)buf, std::min<int>(4096, remaining));
+    int r = httpd_req_recv(req, (char*)buf, std::min<int>(16384, remaining));
     if (r <= 0) { if (r == HTTPD_SOCK_ERR_TIMEOUT) continue; writeErr = ESP_FAIL; break; }
     remaining -= r;
     const uint8_t* ptr = buf;
@@ -807,6 +888,7 @@ static esp_err_t hOta(httpd_req_t* req) {
 
   if (writeErr != ESP_OK || esp_ota_end(otaHandle) != ESP_OK || esp_ota_set_boot_partition(updatePart) != ESP_OK) {
     esp_ota_abort(otaHandle);
+    gAudio.srPaused = false;
     gOled.showEmotionMessage("sad", "升级失败", "镜像校验失败");
     gAudio.playPreset("error");
     return sendJson(req, 500, "{\"ok\":false,\"error\":\"ota write or verify failed\"}");
@@ -909,16 +991,17 @@ extern "C" void app_main(void) {
   gButtons.begin();
 
   gOled.begin(PIN_OLED_SDA, PIN_OLED_SCL, savedOledH);
-  gCachedI2cJson = gOled.scanI2cJson();
+  gCachedI2cJson = gOled.present ? (std::string("[\"0x") + (gOled.i2cAddr == 0x3D ? "3d" : "3c") + "\"]") : "[]";
   gSavedContrast = gOled.contrast;
   gLastActivityMs = omni_millis();
   if (gOled.present) {
-    gOled.showEmotionMessage("happy", "小胖启动中", "加载离线唤醒模型", 35);
+    gOled.showEmotionMessage("happy", "小胖启动中", "极速加载引擎", 35);
   }
 
-  gAiQueue = xQueueCreate(4, sizeof(AiJob));
+  gAiQueue = xQueueCreate(6, sizeof(AiJob));
   gAiSyncDoneSem = xSemaphoreCreateBinary();
-  xTaskCreatePinnedToCoreWithCaps(standaloneAiTask, "xiaopang_ai", 16384, nullptr, 3, nullptr, 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  // 优先级 5（高于 omni_afe_fetch 的 4），彻底杜绝 AI 联网/离线 TTS 被后台任务饿死
+  xTaskCreatePinnedToCoreWithCaps(standaloneAiTask, "xiaopang_ai", 16384, nullptr, 5, nullptr, 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
 
   // 提前初始化 NimBLE BLE HID（避免被后续 AFE/Wi-Fi 碎片化连续内部 DMA SRAM）
   gBleHid.begin(OMNI_BLE_NAME);
@@ -926,20 +1009,52 @@ extern "C" void app_main(void) {
   // 启动片上离线中文语音合成（voice_data 分区只读 mmap，零内部 SRAM 占用）
   gOfflineTts.begin();
 
-  // 配置音频引擎与片上 MultiNet7「小胖 / 你好小胖」离线唤醒回调
+  // 配置音频引擎与片上 MultiNet7「小胖」离线唤醒 + 13 条 0ms 离线直达命令回调
   gAudio.setVolume(savedVol);
   gAudio.wakeEnabled = gAi.cfg.wakeEnabled;
   gAudio.onWakeWordDetected = []() {
     touchActivity();
     bool standalone = (gAi.cfg.enabled && gAi.hasEffectiveSttKey());
-    // 独立模式已就绪时芯片自管全链路（上报 standalone_wake 防止桌面守护进程抢麦）
     gButtons.enqueueCustom("wakenet", standalone ? "standalone_wake" : "wake_word_detected", 0);
     gRgb.set("breathe", 0, 255, 80, 52, 600);
     gOled.showEmotionMessage("listening", "小胖在听", "请说出你的问题");
     gAudio.playPreset("wake");
     if (standalone) {
       gAudio.startWakeUtteranceCapture();
+      // 用户开口说话的 2 秒窗口内，后台提前预热 OpenCode Keep-Alive TLS 连接
+      if (gAiQueue && !gAi.busy) {
+        AiJob warm = {};
+        warm.type = AI_JOB_PREWARM;
+        xQueueSend(gAiQueue, &warm, 0);
+      }
     }
+  };
+  gAudio.onOfflineCommand = [](int cmdId, const std::string& /*phrase*/) {
+    touchActivity();
+    const char* mapped = nullptr;
+    switch (cmdId) {
+      case 10: mapped = "开灯"; break;
+      case 11: mapped = "关灯"; break;
+      case 12:
+      case 13: mapped = "现在几点了"; break;
+      case 14: mapped = "乐清今天天气"; break;
+      case 15: mapped = "彩虹灯"; break;
+      case 16: mapped = "声控灯"; break;
+      case 17: mapped = "呼吸灯"; break;
+      case 18: mapped = "关彩灯"; break;
+      case 19: mapped = "大声点"; break;
+      case 20: mapped = "小声点"; break;
+      case 21: mapped = "静音"; break;
+      case 22: mapped = "自检"; break;
+      default: break;
+    }
+    if (!mapped || !gAiQueue) return;
+    gButtons.enqueueCustom("wakenet", "offline_cmd", cmdId);
+    gAudio.playPreset("click");
+    AiJob job = {};
+    job.type = AI_JOB_TEXT;
+    snprintf(job.text, sizeof(job.text), "%s", mapped);
+    xQueueSend(gAiQueue, &job, 0);
   };
   gAudio.onWakeUtteranceReady = [](const uint8_t* wav, size_t wavLen) {
     if (!gAi.cfg.enabled || !gAiQueue || wavLen <= 44) return;
@@ -947,18 +1062,18 @@ extern "C" void app_main(void) {
     if (!copy) return;
     memcpy(copy, wav, wavLen);
     AiJob job = {};
-    job.isText = false;
+    job.type = AI_JOB_WAV;
     job.wavCopy = copy;
     job.wavLen = wavLen;
     if (xQueueSend(gAiQueue, &job, 0) != pdTRUE) free(copy);
   };
   gAudio.begin();
-  gAudio.playPreset("boot");
 
-  // 启动 Wi-Fi + 多网自动切换 + HTTP Server
+  // 启动 Wi-Fi + 多网自动切换 + HTTP Server（先联网再响开机音，缩短上线耗时）
   gWifi.begin();
   connectBestSavedWifi();
   startHttpServer();
+  gAudio.playPreset("boot");
 
   ESP_LOGI(TAG, "[READY] 小胖已上线! IP=%s WakeNet9=%s",
            gWifi.ipStr.c_str(), gAudio.wakenetReady ? gAudio.wakeModelName.c_str() : "OFF");
@@ -1002,7 +1117,7 @@ extern "C" void app_main(void) {
               uint8_t* copy = (uint8_t*)heap_caps_malloc(wlen, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
               if (copy) {
                 memcpy(copy, wptr, wlen);
-                AiJob job = {}; job.isText = false; job.wavCopy = copy; job.wavLen = wlen;
+                AiJob job = {}; job.type = AI_JOB_WAV; job.wavCopy = copy; job.wavLen = wlen;
                 if (xQueueSend(gAiQueue, &job, 0) != pdTRUE) free(copy);
               }
             }
@@ -1075,6 +1190,24 @@ extern "C" void app_main(void) {
 
     uint32_t now = omni_millis();
     if (gAudio.playing || gAi.busy || gAudio.isWakeCapturing()) gLastActivityMs = now;
+
+    // 2.5 纯蓝牙脱机自动刷抖音调度（随机 3~10 秒间隔，纯浏览绝不点赞关注）
+    if (gBleDouyinRunning) {
+      if (!gBleHid.connected || now >= gBleDouyinEndMs) {
+        gBleDouyinRunning = false;
+        gOled.showEmotionMessage("happy", "刷抖音完成", "共滑 " + std::to_string(gBleDouyinCount) + " 条视频");
+        gDashReturnAtMs = now + 4000;
+      } else if (now >= gBleDouyinNextSwipeMs && !gAi.busy) {
+        float x1 = 0.46f + (float)(esp_random() % 10) * 0.01f;
+        float x2 = 0.46f + (float)(esp_random() % 10) * 0.01f;
+        if (gBleHid.swipeNormalized(x1, 0.78f, x2, 0.22f, 200 + (int)(esp_random() % 80))) {
+          gBleDouyinCount++;
+        }
+        uint32_t stayMs = 3000 + (esp_random() % 7001); // 3~10 秒随机停留
+        gBleDouyinNextSwipeMs = now + stayMs;
+        gOled.showEmotionMessage("laughing", "蓝牙刷抖音", "已刷 " + std::to_string(gBleDouyinCount) + " 条");
+      }
+    }
 
     // 3. 播报与对话结束后自动优雅回归中文图形仪表盘
     if (gDashReturnAtMs > 0) {

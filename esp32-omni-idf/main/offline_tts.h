@@ -62,13 +62,25 @@ class OfflineTtsEngine {
     return true;
   }
 
-  // 流式合成中文并推送到喇叭播放队列（speed: 0 最慢 ~ 5 最快，推荐 2~3）
+  // 流式合成中文并推送到喇叭播放队列（speed: 0 最慢 ~ 5 最快，默认 3 明快自然）
   bool speak(const std::string& rawText,
              const std::function<uint32_t()>& beginStream,
              const std::function<size_t(const uint8_t*, size_t, uint32_t)>& pushStream,
              const std::function<bool(uint32_t)>& isAlive,
-             unsigned int speed = 2) {
+             unsigned int speed = 3) {
     if (!ready || !tts_ || rawText.empty() || !beginStream || !pushStream) return false;
+    uint32_t gen = beginStream();
+    return speakAppend(rawText, gen, pushStream, isAlive, speed);
+  }
+
+  // 增量追加合成（不清空已有环形缓冲，专供 SSE 流式 LLM 首句即开口、后续句无缝续播！）
+  bool speakAppend(const std::string& rawText,
+                   uint32_t gen,
+                   const std::function<size_t(const uint8_t*, size_t, uint32_t)>& pushStream,
+                   const std::function<bool(uint32_t)>& isAlive,
+                   unsigned int speed = 3) {
+    if (!ready || !tts_ || rawText.empty() || !pushStream) return false;
+    if (isAlive && !isAlive(gen)) return false;
     if (mutex_ && xSemaphoreTake(mutex_, pdMS_TO_TICKS(5000)) != pdTRUE) return false;
 
     std::string clean = normalizeForChineseTts(rawText);
@@ -78,9 +90,7 @@ class OfflineTtsEngine {
     }
 
     std::vector<std::string> segs = splitChineseSentences(clean);
-    uint32_t gen = beginStream();
     bool pushedAny = false;
-    std::vector<int16_t> upBuf;
 
     for (const auto& seg : segs) {
       if (isAlive && !isAlive(gen)) break;
@@ -100,26 +110,24 @@ class OfflineTtsEngine {
           size_t bytes = (size_t)len * sizeof(int16_t);
           if (pushStream((const uint8_t*)pcm, bytes, gen) > 0) pushedAny = true;
         } else if (voiceSampleRate == 8000 && AUDIO_SAMPLE_RATE == 16000) {
-          // 8kHz -> 16kHz 线性插值 2x 上采样
-          upBuf.resize((size_t)len * 2);
+          // 8kHz -> 16kHz 线性插值 2x 上采样（复用 upBuf_ 零反复分配）
+          upBuf_.resize((size_t)len * 2);
           for (int i = 0; i < len; i++) {
             int16_t cur = pcm[i];
-            upBuf[i * 2]     = (int16_t)(((int32_t)prevSample + (int32_t)cur) / 2);
-            upBuf[i * 2 + 1] = cur;
+            upBuf_[i * 2]     = (int16_t)(((int32_t)prevSample + (int32_t)cur) / 2);
+            upBuf_[i * 2 + 1] = cur;
             prevSample = cur;
           }
-          size_t bytes = upBuf.size() * sizeof(int16_t);
-          if (pushStream((const uint8_t*)upBuf.data(), bytes, gen) > 0) pushedAny = true;
+          size_t bytes = upBuf_.size() * sizeof(int16_t);
+          if (pushStream((const uint8_t*)upBuf_.data(), bytes, gen) > 0) pushedAny = true;
         } else {
-          // 兜底直接推送
           size_t bytes = (size_t)len * sizeof(int16_t);
           if (pushStream((const uint8_t*)pcm, bytes, gen) > 0) pushedAny = true;
         }
       }
-      // 句间加入 120ms 柔和静音停顿，听感更自然
+      // 句间加入 60ms 紧凑柔和停顿
       if (!isAlive || isAlive(gen)) {
         static const int16_t kPause[960] = {0}; // 60ms
-        pushStream((const uint8_t*)kPause, sizeof(kPause), gen);
         pushStream((const uint8_t*)kPause, sizeof(kPause), gen);
       }
     }
@@ -134,6 +142,7 @@ class OfflineTtsEngine {
   esp_tts_voice_t* voice_ = nullptr;
   esp_tts_handle_t tts_ = nullptr;
   SemaphoreHandle_t mutex_ = nullptr;
+  std::vector<int16_t> upBuf_;
 
   // 将小数点、负号、百分比与常见英文词转换为纯中文友好文本，显著提升 esp_tts 朗读自然度
   static std::string normalizeForChineseTts(const std::string& in) {

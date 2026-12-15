@@ -27,6 +27,27 @@ type Server struct {
 	Dev     *device.Client
 	ESP     *esp32.Client
 	Serial  string
+
+	omniMu     sync.Mutex
+	omniPool   map[string]*omni.Client // 复用 Keep-Alive HTTP 连接池，彻底消除每次工具调用重建 TCP
+	lastInfoMu sync.Mutex
+	lastInfo   *device.InfoResp
+	lastInfoAt time.Time
+}
+
+func (s *Server) omniClient(host string) *omni.Client {
+	s.omniMu.Lock()
+	defer s.omniMu.Unlock()
+	if s.omniPool == nil {
+		s.omniPool = make(map[string]*omni.Client)
+	}
+	key := strings.TrimSpace(host)
+	if oc, ok := s.omniPool[key]; ok {
+		return oc
+	}
+	oc := omni.NewClient(key)
+	s.omniPool[key] = oc
+	return oc
 }
 
 type rpcMsg struct {
@@ -289,6 +310,7 @@ func ToolDefinitions() []toolDef {
 			Description: "Control ESP32-S3 SSD1306 OLED screen: display title + up to 4 lines + optional progress bar, toggle dashboard mode, power, contrast, invert, or height (64/32).",
 			InputSchema: objSchema(nil, map[string]any{
 				"host":      map[string]any{"type": "string"},
+				"emotion":   map[string]any{"type": "string", "description": "Optional animated pixel emoji (happy, thinking, listening, speaking, cool, sad, etc.)."},
 				"title":     map[string]any{"type": "string", "description": "Inverted header bar text."},
 				"l1":        map[string]any{"type": "string", "description": "Line 1 text (ASCII)."},
 				"l2":        map[string]any{"type": "string"},
@@ -415,12 +437,13 @@ func (s *Server) callTool(name string, args map[string]any) map[string]any {
 		}()
 		go func() {
 			defer wg.Done()
-			if info, ok := s.Dev.TryQuickPing(); ok {
-				if full, err := s.Dev.Info(); err == nil {
-					l5Status = full
-					return
-				}
-				l5Status = info
+			// 单次 INFO 直达替代 PING + INFO 双往返，砍半 L5 延迟
+			if full, err := s.Dev.Info(); err == nil {
+				s.lastInfoMu.Lock()
+				s.lastInfo = full
+				s.lastInfoAt = time.Now()
+				s.lastInfoMu.Unlock()
+				l5Status = full
 				return
 			}
 			l5Status = map[string]any{"ok": false, "status": "standby"}
@@ -654,7 +677,23 @@ func (s *Server) callTool(name string, args map[string]any) map[string]any {
 			_ = os.WriteFile(savePath, jpg, 0o644)
 		}
 		meta := fmt.Sprintf("JPEG %.1fKB (%dms)", float64(len(jpg))/1024.0, time.Since(t0).Milliseconds())
-		if info, err := s.Dev.Info(); err == nil {
+		// 优先使用 5 秒内热缓存设备尺寸/状态，免去截屏后二次串行往返
+		var info *device.InfoResp
+		s.lastInfoMu.Lock()
+		if s.lastInfo != nil && time.Since(s.lastInfoAt) < 5*time.Second {
+			info = s.lastInfo
+		}
+		s.lastInfoMu.Unlock()
+		if info == nil {
+			if fresh, err := s.Dev.Info(); err == nil {
+				info = fresh
+				s.lastInfoMu.Lock()
+				s.lastInfo = fresh
+				s.lastInfoAt = time.Now()
+				s.lastInfoMu.Unlock()
+			}
+		}
+		if info != nil {
 			if maxSize == 0 {
 				meta = fmt.Sprintf("%dx%d native 1:1 screenshot (%s); tap coordinates match image pixels directly. foreground=%s awake=%v",
 					info.Width, info.Height, meta, info.Package, info.Awake)
@@ -701,7 +740,7 @@ func (s *Server) callTool(name string, args map[string]any) map[string]any {
 		}, false)
 
 	case "esp32_omni_status":
-		oc := omni.NewClient(strArg("host", ""))
+		oc := s.omniClient(strArg("host", ""))
 		if h := strArg("host", ""); h != "" {
 			oc.SaveHost(h)
 		}
@@ -712,9 +751,9 @@ func (s *Server) callTool(name string, args map[string]any) map[string]any {
 		return jsonTextResult(res, false)
 
 	case "esp32_omni_oled":
-		oc := omni.NewClient(strArg("host", ""))
+		oc := s.omniClient(strArg("host", ""))
 		params := map[string]string{}
-		for _, k := range []string{"title", "l1", "l2", "l3", "l4"} {
+		for _, k := range []string{"emotion", "title", "l1", "l2", "l3", "l4"} {
 			if v := strArg(k, ""); v != "" {
 				params[k] = v
 			}
@@ -749,7 +788,7 @@ func (s *Server) callTool(name string, args map[string]any) map[string]any {
 		return jsonTextResult(res, false)
 
 	case "esp32_omni_led":
-		oc := omni.NewClient(strArg("host", ""))
+		oc := s.omniClient(strArg("host", ""))
 		rVal, gVal, bVal, bri, spd := -1, -1, -1, -1, -1
 		if _, ok := args["r"]; ok {
 			rVal = intArg("r", 0)
@@ -773,7 +812,7 @@ func (s *Server) callTool(name string, args map[string]any) map[string]any {
 		return jsonTextResult(res, false)
 
 	case "esp32_omni_speak":
-		oc := omni.NewClient(strArg("host", ""))
+		oc := s.omniClient(strArg("host", ""))
 		res, err := oc.Speak(strArg("text", ""), strArg("voice", ""))
 		if err != nil {
 			return textResult(err.Error(), true)
@@ -781,7 +820,7 @@ func (s *Server) callTool(name string, args map[string]any) map[string]any {
 		return jsonTextResult(res, false)
 
 	case "esp32_omni_audio":
-		oc := omni.NewClient(strArg("host", ""))
+		oc := s.omniClient(strArg("host", ""))
 		if boolArg("mic", false) {
 			res, err := oc.Mic()
 			if err != nil {
@@ -809,7 +848,7 @@ func (s *Server) callTool(name string, args map[string]any) map[string]any {
 		return jsonTextResult(res, false)
 
 	case "esp32_omni_record":
-		oc := omni.NewClient(strArg("host", ""))
+		oc := s.omniClient(strArg("host", ""))
 		res, err := oc.RecordWav(floatArg("seconds", 3.0), strArg("out_path", "/tmp/esp32-omni-rec.wav"))
 		if err != nil {
 			return textResult(err.Error(), true)
@@ -817,7 +856,7 @@ func (s *Server) callTool(name string, args map[string]any) map[string]any {
 		return jsonTextResult(res, false)
 
 	case "esp32_omni_lamp":
-		oc := omni.NewClient(strArg("host", ""))
+		oc := s.omniClient(strArg("host", ""))
 		duty := -1
 		if _, ok := args["duty"]; ok {
 			duty = intArg("duty", 255)
@@ -829,7 +868,7 @@ func (s *Server) callTool(name string, args map[string]any) map[string]any {
 		return jsonTextResult(res, false)
 
 	case "esp32_omni_selftest":
-		oc := omni.NewClient(strArg("host", ""))
+		oc := s.omniClient(strArg("host", ""))
 		res, err := oc.SelfTest()
 		if err != nil {
 			return textResult(err.Error(), true)
