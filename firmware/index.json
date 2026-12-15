@@ -1,0 +1,41 @@
+{
+  "latest": "0.2.18",
+  "releases": [
+    {
+      "version": "0.2.18",
+      "tag": "v0.2.18",
+      "date": "2026-12-11T00:54:34.190Z",
+      "notes": "Faster, steadier board link and pointer, quicker taps over Bluetooth, and no reboots during long screen mirroring or in Bluetooth mode.",
+      "commit": "2bd71ac8bf3ef71f68503630b18974db814fa7ab",
+      "manifest": "v0.2.18/manifest.json",
+      "ota": {
+        "path": "v0.2.18/hid_bridge-0.2.18.bin",
+        "size": 1537344,
+        "sha256": "a8084b89ab010d174913a05e96a7392883a9884c34c21a9e8ae9afaf5d9f2e77"
+      },
+      "factory": {
+        "path": "v0.2.18/handsy-xiao-esp32s3.factory.bin",
+        "size": 1605632,
+        "sha256": "d8300f570de96959797280490c6bb9f405a8fd534ed5db823b353f69afe378e8"
+      }
+    },
+    {
+      "version": "0.2.1",
+      "tag": "v0.2.1",
+      "date": "2026-10-19T22:22:03.080Z",
+      "notes": "First release: Wi-Fi video, encrypted Bluetooth with a 3-minute pairing window, firmware updates over Wi-Fi.",
+      "commit": "74934de620fd905d302802625e61ffeb0b7a00b5",
+      "manifest": "v0.2.1/manifest.json",
+      "ota": {
+        "path": "v0.2.1/hid_bridge-0.2.1.bin",
+        "size": 1470192,
+        "sha256": "77e8aa54bd97322e478762e0e297db87ba0fb18f217257a4d50f6694fbd4c7f2"
+      },
+      "factory": {
+        "path": "v0.2.1/handsy-xiao-esp32s3.factory.bin",
+        "size": 1536000,
+        "sha256": "0fbbee3968097443cc14538bf86efeee56bc385a82cb0531e71c0a67639649c6"
+      }
+    }
+  ]
+}

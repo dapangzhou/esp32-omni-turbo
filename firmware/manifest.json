@@ -1,0 +1,17 @@
+{
+  "name": "Manina AI",
+  "version": "v0.2.18",
+  "new_install_improv_wait_time": 0,
+  "builds": [
+    {
+      "chipFamily": "ESP32-S3",
+      "improv": false,
+      "parts": [
+        {
+          "path": "handsy-xiao-esp32s3.factory.bin",
+          "offset": 0
+        }
+      ]
+    }
+  ]
+}

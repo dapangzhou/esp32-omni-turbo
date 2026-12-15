@@ -1,0 +1,511 @@
+package macro
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+	"unicode"
+
+	"phone-turbo/internal/adb"
+	"phone-turbo/internal/device"
+	"phone-turbo/internal/esp32"
+)
+
+// Runner 封装一次批处理宏执行所需的全部引擎上下文（全程复用长连接）。
+type Runner struct {
+	ADB           *adb.Client
+	Dev           *device.Client
+	ESP           *esp32.Client
+	Serial        string
+	DefaultEngine string // "daemon" | "adb" | "esp32"
+}
+
+// Run 执行分号分隔的批处理动作宏。
+// 示例：
+//
+//	open soul; wait-tap 跳过 2.5; ui
+//	open qqmail; wait-text 收件箱 3; tap-text-if 跳过; ui
+func (r *Runner) Run(script string) ([]map[string]any, error) {
+	rawSteps := splitSteps(script)
+	results := make([]map[string]any, 0, len(rawSteps))
+
+	for _, rawStep := range rawSteps {
+		toks, err := splitShellTokens(rawStep)
+		if err != nil {
+			return results, fmt.Errorf("宏语法解析失败 (%s): %w", rawStep, err)
+		}
+		if len(toks) == 0 {
+			continue
+		}
+
+		// 提取单步引擎覆盖参数
+		stepEngine := r.DefaultEngine
+		filtered := make([]string, 0, len(toks))
+		for _, tk := range toks {
+			switch tk {
+			case "--daemon":
+				stepEngine = "daemon"
+			case "--adb":
+				stepEngine = "adb"
+			case "--esp32":
+				stepEngine = "esp32"
+			default:
+				filtered = append(filtered, tk)
+			}
+		}
+		if len(filtered) == 0 {
+			continue
+		}
+
+		act := strings.ToLower(filtered[0])
+		stepRes := map[string]any{"step": rawStep}
+
+		switch act {
+		case "wait":
+			sec, err := strconv.ParseFloat(requireArg(filtered, 1, rawStep), 64)
+			if err != nil {
+				return results, err
+			}
+			time.Sleep(time.Duration(sec * float64(time.Second)))
+			stepRes["ok"] = true
+			stepRes["slept_s"] = sec
+
+		case "open", "open-wait":
+			serial, err := r.ensureSerial()
+			if err != nil {
+				return results, err
+			}
+			waitLaunch := act == "open-wait"
+			res, err := r.ADB.OpenApp(serial, requireArg(filtered, 1, rawStep), waitLaunch)
+			if err != nil {
+				return results, err
+			}
+			mergeMap(stepRes, res)
+
+		case "tap":
+			x, err1 := strconv.Atoi(requireArg(filtered, 1, rawStep))
+			y, err2 := strconv.Atoi(requireArg(filtered, 2, rawStep))
+			if err1 != nil || err2 != nil {
+				return results, fmt.Errorf("tap 坐标无效: %s", rawStep)
+			}
+			res, err := r.doTap(x, y, stepEngine)
+			if err != nil {
+				return results, err
+			}
+			mergeMap(stepRes, res)
+
+		case "tap-text", "tap-text-if":
+			kw := requireArg(filtered, 1, rawStep)
+			idx := 0
+			if len(filtered) > 2 {
+				idx, _ = strconv.Atoi(filtered[2])
+			}
+			optional := act == "tap-text-if"
+			res, err := r.doTapText(kw, idx, optional, stepEngine)
+			if err != nil {
+				return results, err
+			}
+			mergeMap(stepRes, res)
+
+		case "wait-text", "wait-tap":
+			kw := requireArg(filtered, 1, rawStep)
+			timeoutSec := 5.0
+			if len(filtered) > 2 {
+				if v, err := strconv.ParseFloat(filtered[2], 64); err == nil {
+					timeoutSec = v
+				}
+			}
+			idx := 0
+			if len(filtered) > 3 {
+				idx, _ = strconv.Atoi(filtered[3])
+			}
+			doTap := act == "wait-tap"
+			if doTap && stepEngine == "esp32" {
+				// 混合防风控模式：手机本地 5ms 级等待出现 -> ESP32 物理蓝牙笔执行点击
+				wres, err := r.Dev.WaitText(kw, int(timeoutSec*1000), false, idx)
+				if err != nil {
+					return results, err
+				}
+				tx := int(wres["x"].(float64))
+				ty := int(wres["y"].(float64))
+				tres, err := r.doTap(tx, ty, "esp32")
+				if err != nil {
+					return results, err
+				}
+				mergeMap(stepRes, wres)
+				mergeMap(stepRes, tres)
+			} else {
+				res, err := r.Dev.WaitText(kw, int(timeoutSec*1000), doTap, idx)
+				if err != nil {
+					return results, err
+				}
+				mergeMap(stepRes, res)
+			}
+
+		case "wait-gone":
+			kw := requireArg(filtered, 1, rawStep)
+			timeoutSec := 5.0
+			if len(filtered) > 2 {
+				if v, err := strconv.ParseFloat(filtered[2], 64); err == nil {
+					timeoutSec = v
+				}
+			}
+			res, err := r.Dev.WaitGone(kw, int(timeoutSec*1000))
+			if err != nil {
+				return results, err
+			}
+			mergeMap(stepRes, res)
+
+		case "swipe":
+			x1, _ := strconv.Atoi(requireArg(filtered, 1, rawStep))
+			y1, _ := strconv.Atoi(requireArg(filtered, 2, rawStep))
+			x2, _ := strconv.Atoi(requireArg(filtered, 3, rawStep))
+			y2, _ := strconv.Atoi(requireArg(filtered, 4, rawStep))
+			dur := 180
+			if len(filtered) > 5 {
+				dur, _ = strconv.Atoi(filtered[5])
+			}
+			res, err := r.doSwipe(x1, y1, x2, y2, dur, stepEngine)
+			if err != nil {
+				return results, err
+			}
+			mergeMap(stepRes, res)
+
+		case "home", "back", "enter", "wake", "key":
+			k := act
+			if act == "key" {
+				k = requireArg(filtered, 1, rawStep)
+			}
+			res, err := r.doKey(k, stepEngine)
+			if err != nil {
+				return results, err
+			}
+			mergeMap(stepRes, res)
+
+		case "text":
+			content := strings.Join(filtered[1:], " ")
+			res, err := r.Dev.Text(content)
+			if err != nil {
+				return results, err
+			}
+			mergeMap(stepRes, res)
+
+		case "ui":
+			resp, err := r.Dev.UI(false, false)
+			if err != nil {
+				return results, err
+			}
+			items := make([]string, 0, len(resp.Nodes))
+			for _, n := range resp.Nodes {
+				if n.Label != "" {
+					star := ""
+					if n.Clickable {
+						star = "*"
+					}
+					items = append(items, fmt.Sprintf("(%d,%d)%s %s", n.X, n.Y, star, n.Label))
+				}
+			}
+			stepRes["ok"] = true
+			stepRes["dump_ms"] = resp.ElapsedMs
+			stepRes["count"] = len(items)
+			stepRes["items"] = items
+
+		case "find":
+			kw := requireArg(filtered, 1, rawStep)
+			resp, err := r.Dev.Find(kw)
+			if err != nil {
+				return results, err
+			}
+			items := make([]string, 0, len(resp.Nodes))
+			for _, n := range resp.Nodes {
+				items = append(items, fmt.Sprintf("(%d,%d) %s", n.X, n.Y, n.Label))
+			}
+			stepRes["ok"] = true
+			stepRes["elapsed_ms"] = resp.ElapsedMs
+			stepRes["count"] = len(items)
+			stepRes["items"] = items
+
+		case "info", "current":
+			info, err := r.Dev.Info()
+			if err != nil {
+				return results, err
+			}
+			stepRes["ok"] = true
+			stepRes["width"] = info.Width
+			stepRes["height"] = info.Height
+			stepRes["awake"] = info.Awake
+			stepRes["package"] = info.Package
+			stepRes["elapsed_ms"] = info.ElapsedMs
+
+		case "shot":
+			outPath := "/tmp/phone-turbo-shot.jpg"
+			if len(filtered) > 1 {
+				outPath = filtered[1]
+			}
+			t0 := time.Now()
+			jpg, err := r.Dev.Shot(960, 72)
+			if err != nil {
+				return results, err
+			}
+			_ = os.MkdirAll(filepath.Dir(outPath), 0o755)
+			if err := os.WriteFile(outPath, jpg, 0o644); err != nil {
+				return results, err
+			}
+			stepRes["ok"] = true
+			stepRes["engine"] = "daemon"
+			stepRes["path"] = outPath
+			stepRes["size_kb"] = float64(len(jpg)) / 1024.0
+			stepRes["elapsed_ms"] = time.Since(t0).Milliseconds()
+
+		default:
+			return results, fmt.Errorf("未知宏指令: %s", rawStep)
+		}
+
+		results = append(results, stepRes)
+	}
+	return results, nil
+}
+
+func (r *Runner) ensureSerial() (string, error) {
+	if r.Serial != "" {
+		return r.Serial, nil
+	}
+	s, err := r.ADB.PickSerial("")
+	if err != nil {
+		return "", err
+	}
+	r.Serial = s
+	return s, nil
+}
+
+func (r *Runner) doTap(x, y int, eng string) (map[string]any, error) {
+	t0 := time.Now()
+	switch eng {
+	case "esp32":
+		res, err := r.ESP.RPC(map[string]any{"cmd": "tap", "pts": []float64{float64(x), float64(y)}}, 8*time.Second)
+		if err != nil {
+			return nil, err
+		}
+		if res["status"] != "ok" {
+			return nil, fmt.Errorf("ESP32 点击失败: %v", res)
+		}
+		return map[string]any{"ok": true, "engine": "esp32", "x": x, "y": y, "elapsed_ms": time.Since(t0).Milliseconds()}, nil
+	case "adb":
+		serial, err := r.ensureSerial()
+		if err != nil {
+			return nil, err
+		}
+		_, err = r.ADB.Shell(serial, fmt.Sprintf("input tap %d %d", x, y), 5*time.Second)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"ok": true, "engine": "adb", "x": x, "y": y, "elapsed_ms": time.Since(t0).Milliseconds()}, nil
+	default:
+		return r.Dev.Tap(x, y)
+	}
+}
+
+func (r *Runner) doTapText(kw string, idx int, optional bool, eng string) (map[string]any, error) {
+	if eng == "esp32" {
+		// L5 极速定位 (5ms) + ESP32 物理蓝牙笔防风控点击
+		resp, err := r.Dev.Find(kw)
+		if err != nil {
+			return nil, err
+		}
+		if len(resp.Nodes) <= idx {
+			if optional {
+				return map[string]any{"ok": true, "skipped": true, "keyword": kw, "find_ms": resp.ElapsedMs}, nil
+			}
+			return nil, fmt.Errorf("未找到包含 '%s' 的控件（find %dms）", kw, resp.ElapsedMs)
+		}
+		target := resp.Nodes[idx]
+		tres, err := r.doTap(target.X, target.Y, "esp32")
+		if err != nil {
+			return nil, err
+		}
+		tres["matched"] = target.Label
+		tres["find_ms"] = resp.ElapsedMs
+		return tres, nil
+	}
+	return r.Dev.TapText(kw, idx, optional)
+}
+
+func (r *Runner) doSwipe(x1, y1, x2, y2, dur int, eng string) (map[string]any, error) {
+	t0 := time.Now()
+	switch eng {
+	case "esp32":
+		res, err := r.ESP.RPC(map[string]any{
+			"cmd":   "swipe",
+			"pts":   []float64{float64(x1), float64(y1), float64(x2), float64(y2)},
+			"flick": dur <= 200,
+		}, 8*time.Second)
+		if err != nil {
+			return nil, err
+		}
+		if res["status"] != "ok" {
+			return nil, fmt.Errorf("ESP32 滑动失败: %v", res)
+		}
+		return map[string]any{"ok": true, "engine": "esp32", "elapsed_ms": time.Since(t0).Milliseconds()}, nil
+	case "adb":
+		serial, err := r.ensureSerial()
+		if err != nil {
+			return nil, err
+		}
+		_, err = r.ADB.Shell(serial, fmt.Sprintf("input swipe %d %d %d %d %d", x1, y1, x2, y2, dur), 5*time.Second)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"ok": true, "engine": "adb", "elapsed_ms": time.Since(t0).Milliseconds()}, nil
+	default:
+		return r.Dev.Swipe(x1, y1, x2, y2, dur, true)
+	}
+}
+
+func (r *Runner) doKey(k string, eng string) (map[string]any, error) {
+	t0 := time.Now()
+	kl := strings.ToLower(k)
+	switch eng {
+	case "esp32":
+		var payload map[string]any
+		switch kl {
+		case "home":
+			payload = map[string]any{"cmd": "button", "text": "HOME"}
+		case "back", "esc":
+			payload = map[string]any{"cmd": "keys", "text": "esc"}
+		default:
+			payload = map[string]any{"cmd": "keys", "text": kl}
+		}
+		res, err := r.ESP.RPC(payload, 8*time.Second)
+		if err != nil {
+			return nil, err
+		}
+		if res["status"] != "ok" {
+			return nil, fmt.Errorf("ESP32 按键失败: %v", res)
+		}
+		return map[string]any{"ok": true, "engine": "esp32", "key": kl, "elapsed_ms": time.Since(t0).Milliseconds()}, nil
+	case "adb":
+		serial, err := r.ensureSerial()
+		if err != nil {
+			return nil, err
+		}
+		kc := map[string]string{
+			"home":  "KEYCODE_HOME",
+			"back":  "KEYCODE_BACK",
+			"esc":   "KEYCODE_BACK",
+			"enter": "KEYCODE_ENTER",
+			"wake":  "KEYCODE_WAKEUP",
+		}[kl]
+		if kc == "" {
+			kc = k
+		}
+		_, err = r.ADB.Shell(serial, "input keyevent "+kc, 5*time.Second)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"ok": true, "engine": "adb", "key": kl, "elapsed_ms": time.Since(t0).Milliseconds()}, nil
+	default:
+		return r.Dev.Key(kl)
+	}
+}
+
+func requireArg(toks []string, idx int, raw string) string {
+	if idx < len(toks) {
+		return toks[idx]
+	}
+	return ""
+}
+
+func mergeMap(dst, src map[string]any) {
+	for k, v := range src {
+		dst[k] = v
+	}
+}
+
+// splitSteps 按引号外的分号切分宏步骤。
+func splitSteps(s string) []string {
+	var out []string
+	var cur strings.Builder
+	var quote rune
+	for _, r := range s {
+		if quote != 0 {
+			if r == quote {
+				quote = 0
+			}
+			cur.WriteRune(r)
+			continue
+		}
+		if r == '\'' || r == '"' {
+			quote = r
+			cur.WriteRune(r)
+			continue
+		}
+		if r == ';' {
+			if st := strings.TrimSpace(cur.String()); st != "" {
+				out = append(out, st)
+			}
+			cur.Reset()
+			continue
+		}
+		cur.WriteRune(r)
+	}
+	if st := strings.TrimSpace(cur.String()); st != "" {
+		out = append(out, st)
+	}
+	return out
+}
+
+// splitShellTokens 轻量 shlex 风格分词，支持单双引号与反斜杠转义。
+func splitShellTokens(s string) ([]string, error) {
+	var out []string
+	var cur strings.Builder
+	var quote rune
+	escaped := false
+	inToken := false
+
+	for _, r := range s {
+		if escaped {
+			cur.WriteRune(r)
+			escaped = false
+			inToken = true
+			continue
+		}
+		if r == '\\' && quote != '\'' {
+			escaped = true
+			inToken = true
+			continue
+		}
+		if quote != 0 {
+			if r == quote {
+				quote = 0
+			} else {
+				cur.WriteRune(r)
+			}
+			continue
+		}
+		if r == '\'' || r == '"' {
+			quote = r
+			inToken = true
+			continue
+		}
+		if unicode.IsSpace(r) {
+			if inToken {
+				out = append(out, cur.String())
+				cur.Reset()
+				inToken = false
+			}
+			continue
+		}
+		cur.WriteRune(r)
+		inToken = true
+	}
+	if quote != 0 {
+		return nil, fmt.Errorf("未闭合的引号: %c", quote)
+	}
+	if inToken {
+		out = append(out, cur.String())
+	}
+	return out, nil
+}

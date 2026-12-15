@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+"""test_skills.py — 语音指令意图路由、静音幻觉过滤、AI 对话兜底与安全红线单元测试"""
+
+from __future__ import annotations
+
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from skills import OpenAICompatChatClient, VoiceSkillRouter, clean_transcript, parse_chinese_number, sanitize_for_tts
+
+
+class FakeLLM(OpenAICompatChatClient):
+    def __init__(self) -> None:
+        super().__init__(api_key="dummy-key", base_url="http://127.0.0.1:9999/v1/chat/completions", model="fake-llm")
+        self.asked: list[str] = []
+
+    def ask(self, user_text: str, timeout: float = 12.0) -> str:
+        self.asked.append(user_text)
+        self.history.append({"role": "user", "content": user_text})
+        self.history.append({"role": "assistant", "content": "模拟回答"})
+        return sanitize_for_tts("**回答**：铜矿供应偏紧，需求看电网和新能源。")
+
+
+class TestVoiceSkills(unittest.TestCase):
+    def setUp(self) -> None:
+        self.calls: list[list[str]] = []
+
+        def fake_runner(cmd: list[str]) -> tuple[int, str, str]:
+            self.calls.append(cmd)
+            if "info" in cmd:
+                return 0, '{"ok":true,"awake":true,"package":"com.bbk.launcher2"}', ""
+            return 0, '{"ok":true}', ""
+
+        self.fake_llm = FakeLLM()
+        self.router = VoiceSkillRouter(
+            omni_host="192.168.31.204",
+            dry_run=True,
+            runner=fake_runner,
+            llm_client=self.fake_llm,
+        )
+
+    def test_clean_and_hallucination(self) -> None:
+        self.assertEqual(clean_transcript("  谢谢观看。 "), "")
+        self.assertEqual(clean_transcript("打开 微信！"), "打开微信！")
+
+    def test_sanitize_for_tts(self) -> None:
+        s = sanitize_for_tts("### 标题\n- **重点**：`代码` 正常内容")
+        self.assertNotIn("*", s)
+        self.assertNotIn("#", s)
+        self.assertNotIn("`", s)
+        self.assertIn("正常内容", s)
+
+    def test_parse_chinese_number(self) -> None:
+        self.assertEqual(parse_chinese_number("刷抖音5分钟"), 5)
+        self.assertEqual(parse_chinese_number("刷抖音十分钟"), 10)
+        self.assertEqual(parse_chinese_number("音量调到85"), 85)
+
+    def test_phone_and_hardware_intents(self) -> None:
+        r = self.router.route("帮我打开QQ邮箱")
+        self.assertEqual(r.intent, "phone_open")
+        self.assertIn("qq邮箱", self.calls[-1])
+
+        r = self.router.route("把灯光调成彩虹模式")
+        self.assertEqual(r.intent, "led_rainbow")
+        self.assertIn("rainbow", self.calls[-1])
+
+        r = self.router.route("开灯")
+        self.assertEqual(r.intent, "lamp_on")
+
+        r = self.router.route("现在几点了")
+        self.assertEqual(r.intent, "time")
+        self.assertIn("点", r.speech)
+
+        r = self.router.route("开始刷抖音五分钟")
+        self.assertEqual(r.intent, "douyin_start")
+        self.assertIn("5分钟", r.speech)
+
+        r = self.router.route("手机返回桌面")
+        self.assertEqual(r.intent, "phone_home")
+
+        r = self.router.route("明天天气")
+        self.assertEqual(r.intent, "weather")
+        self.assertIn("乐清明天", r.speech)
+
+        r = self.router.route("上海后天天气怎么样")
+        self.assertEqual(r.intent, "weather")
+        self.assertIn("上海后天", r.speech)
+
+        r = self.router.route("打开天气")
+        self.assertEqual(r.intent, "phone_open")
+
+        r = self.router.route("帮我做音频测试")
+        self.assertEqual(r.intent, "loopback")
+        self.assertIn("loopback", self.calls[-1])
+
+        r = self.router.route("静音")
+        self.assertEqual(r.intent, "volume_mute")
+        self.assertEqual(r.speech, "")
+
+    def test_llm_fallback_and_reset(self) -> None:
+        live_router = VoiceSkillRouter(
+            omni_host="192.168.31.204",
+            dry_run=False,
+            runner=lambda c: (0, '{"ok":true}', ""),
+            llm_client=self.fake_llm,
+        )
+        r = live_router.route("为什么铜价和美元指数通常负相关")
+        self.assertEqual(r.intent, "llm_chat")
+        self.assertTrue(r.handled)
+        self.assertNotIn("*", r.speech)
+        self.assertEqual(len(self.fake_llm.history), 2)
+
+        r2 = live_router.route("清空对话")
+        self.assertEqual(r2.intent, "llm_reset")
+        self.assertEqual(len(self.fake_llm.history), 0)
+
+    def test_safety_block_not_bypassed_by_llm(self) -> None:
+        for risky in ("帮我发微信给张三", "给我转账一百块", "给这个视频点赞"):
+            r = self.router.route(risky)
+            self.assertEqual(r.intent, "safety_blocked", f"should block: {risky}")
+            self.assertEqual(len(self.fake_llm.asked), 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

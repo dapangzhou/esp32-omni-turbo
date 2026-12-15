@@ -1,0 +1,39 @@
+# macOS & 编辑器
+.DS_Store
+*.swp
+*~
+
+# 编译产物与缓存
+build/
+dist/
+.cache/
+*.o
+*.a
+*.elf
+*.map
+*.bin
+*.apk
+*.dex
+
+# ESP-IDF 自动生成组件与本地配置（由 sdkconfig.defaults + dependencies.lock 复现）
+esp32-omni-idf/managed_components/
+esp32-omni-idf/sdkconfig
+esp32-omni-idf/sdkconfig.old
+
+# 大体积本地模型、原厂备份与临时截图（仅本地保留）
+models/
+backups/
+screenshots/
+
+# Python 运行时与日志
+__pycache__/
+*.py[cod]
+.venv/
+*.log
+
+# 密钥与环境变量文件（严禁入库）
+*.env
+.env
+*.key
+*.pem
+*.secret
