@@ -1,14 +1,13 @@
 import json
 import socket
 import struct
-import subprocess
 import threading
 import unittest
 
 import cv2
 import numpy as np
 
-from tools.mhxy.l5 import L5Client, L5Error, reset_screen_mode, set_screen_mode
+from tools.mhxy.l5 import L5Client, L5Error
 
 
 def _recv_line(conn: socket.socket) -> str:
@@ -154,22 +153,3 @@ class TestL5Client(unittest.TestCase):
         with self.assertRaises(L5Error):
             self.cli.call_json("FAIL")
 
-
-class TestScreenMode(unittest.TestCase):
-    def test_set_and_reset_commands(self) -> None:
-        seen: list[str] = []
-
-        def fake_shell(cmd: str) -> subprocess.CompletedProcess[str]:
-            seen.append(cmd)
-            return subprocess.CompletedProcess([], 0, "", "")
-
-        set_screen_mode(shell_runner=fake_shell)
-        reset_screen_mode(shell_runner=fake_shell)
-        self.assertEqual(seen, ["wm size 720x1280; wm density 240", "wm size reset; wm density reset"])
-
-    def test_shell_failure_raises(self) -> None:
-        def bad_shell(cmd: str) -> subprocess.CompletedProcess[str]:
-            return subprocess.CompletedProcess([], 1, "", "denied")
-
-        with self.assertRaises(L5Error):
-            set_screen_mode(shell_runner=bad_shell)
