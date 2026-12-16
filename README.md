@@ -139,7 +139,7 @@ phone-turbo mcp
 ## 4.1 梦幻西游手游自动化（方案 B：MaaFramework + L5 内核 + ESP32）
 
 - 架构：Mac 上 `MaaFramework` 加载 `Maa_MHXY_MG` 的图像识别任务流水线；自研 `MhxyController`（`CustomController` 子类）把截屏/点击/启停桥接到手机 L5 内核（原生 `SHOT`、`TAP/SWIPE/KEY/TEXT`）。`NativeViewAdapter` 在软件内把手机原生横屏画面压成 1280×720 虚拟坐标，并把识别到的点击/滑动坐标反算回原生分辨率；叠加 `resource/notch` 宽屏 ROI 偏移，全程不修改手机 `wm size`/density。可选 `--input esp32|auto` 走 ESP32 `/api/hid` 物理触控，`--input daemon`（默认）走 L5 高速注入。
-- 准备：梦幻西游手游官服（`com.netease.my`）已安装并登录；资源仓库 `third_party/Maa_MHXY_MG` 已克隆（`make mhxy-setup`）。自动化期间 `wm size 720x1280; wm density 240` 切成 16:9，退出自动恢复。
+- 准备：梦幻西游手游官服（`com.netease.my` 或渠道包 `com.netease.my.vivo`）已安装并登录、进入游戏横屏主界面；资源仓库 `third_party/Maa_MHXY_MG` 已克隆（`make mhxy-setup`）。运行期间不修改手机系统分辨率。
 - 常用命令：
   - `make mhxy-setup` / `make mhxy-test`
   - `make mhxy-run TASK=shimen_renwu`（任务名或中文名均可，`list` 查看全部）
