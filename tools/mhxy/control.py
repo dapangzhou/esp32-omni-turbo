@@ -173,6 +173,12 @@ class ControlService:
                     self._returncode = 0 if ok else 1
                     self._state = "idle" if ok else "error"
                 self._job = None
+        stop_fn = getattr(sess, "stop_assistant", None)
+        if callable(stop_fn):
+            try:
+                stop_fn()
+            except Exception:
+                pass
 
     def stop(self) -> tuple[int, dict]:
         with self._lock:

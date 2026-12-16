@@ -60,6 +60,8 @@ class MhxySession:
         self._controller = controller
         self._agent_bridge = agent_bridge
         self._agent = None
+        self._assistant_device = None
+        self._assistant = None
         self.controller = None
         self.resource = None
         self.tasker = None
@@ -93,6 +95,7 @@ class MhxySession:
             device = self._device or PhoneDevice(l5, backend, phone_bin=self.phone_bin)
             if self.native_view:
                 device = NativeViewAdapter(device)
+            self._assistant_device = device
 
             from maa.resource import Resource
             from maa.tasker import Tasker
@@ -134,12 +137,35 @@ class MhxySession:
             self.close()
             raise
 
+    def _start_assistant(self) -> None:
+        if self._assistant is not None or self.controller is None or self._assistant_device is None:
+            return
+        from tools.mhxy.assistant import AutoAssistant
+
+        self._assistant = AutoAssistant(self.controller, self._assistant_device)
+        self._assistant.start()
+
+    def stop_assistant(self) -> None:
+        assistant = self._assistant
+        self._assistant = None
+        if assistant is not None:
+            try:
+                assistant.stop()
+            except Exception:
+                pass
+
     def start_task(self, entry: str):
         if self.tasker is None:
             raise RuntimeError("session 尚未 open()")
-        return self.tasker.post_task(entry)
+        self._start_assistant()
+        try:
+            return self.tasker.post_task(entry)
+        except Exception:
+            self.stop_assistant()
+            raise
 
     def stop_task(self, timeout: float = 3.0) -> None:
+        self.stop_assistant()
         if self.tasker is None:
             return
         try:
@@ -159,13 +185,16 @@ class MhxySession:
                 stop_deadline = time.monotonic() + 3.0
                 while not job.done and time.monotonic() < stop_deadline:
                     time.sleep(POLL_INTERVAL)
+                self.stop_assistant()
                 return {"ok": False, "entry": entry, "status": "timeout"}
             time.sleep(POLL_INTERVAL)
         job.wait()
+        self.stop_assistant()
         return {"ok": bool(job.succeeded), "entry": entry, "status": "succeeded" if job.succeeded else "failed"}
 
     def close(self) -> None:
         try:
+            self.stop_assistant()
             self.stop_task(3.0)
         finally:
             if self._agent is not None:

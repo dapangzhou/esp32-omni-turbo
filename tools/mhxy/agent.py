@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -42,10 +43,14 @@ class AgentBridge:
 
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
         log_file = open(self.log_path, "ab")
+        wrapper = Path(__file__).resolve().with_name("agent_main.py")
+        env = os.environ.copy()
+        env["MHXY_AGENT_REPO"] = str(self.repo_dir)
         try:
             proc = self._popen(
-                [sys.executable, str(self.repo_dir / "agent" / "main.py"), socket_id],
+                [sys.executable, str(wrapper), socket_id],
                 cwd=str(self.repo_dir),
+                env=env,
                 stdin=subprocess.DEVNULL,
                 stdout=log_file,
                 stderr=subprocess.STDOUT,
