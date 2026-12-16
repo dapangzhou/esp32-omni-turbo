@@ -122,11 +122,23 @@ func (c *Client) baseURL() string {
 }
 
 func (c *Client) getJSON(path string, params url.Values) (map[string]any, error) {
+	return c.getJSONWithTimeout(path, params, 0)
+}
+
+func (c *Client) getJSONWithTimeout(path string, params url.Values, timeout time.Duration) (map[string]any, error) {
 	u := c.baseURL() + path
 	if len(params) > 0 {
 		u += "?" + params.Encode()
 	}
-	resp, err := c.HTTPClient.Get(u)
+	var (
+		resp *http.Response
+		err  error
+	)
+	if timeout > 0 {
+		resp, err = c.getWithTimeout(u, timeout)
+	} else {
+		resp, err = c.HTTPClient.Get(u)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("连接 ESP32-Omni (%s) 失败: %w", c.Host, err)
 	}
@@ -585,13 +597,22 @@ func (c *Client) Events(clear bool) (map[string]any, error) {
 
 // Hid 通过 ESP32 BLE HID 向已配对手机/电脑发送物理按键、文本或绝对坐标点击。
 func (c *Client) Hid(params map[string]string) (map[string]any, error) {
+	return c.hidWithTimeout(params, 0)
+}
+
+// HidTimeout 与 Hid 相同但带请求级超时（用于快速探活与受限的物理控制通道）。
+func (c *Client) HidTimeout(params map[string]string, timeout time.Duration) (map[string]any, error) {
+	return c.hidWithTimeout(params, timeout)
+}
+
+func (c *Client) hidWithTimeout(params map[string]string, timeout time.Duration) (map[string]any, error) {
 	v := url.Values{}
 	for k, val := range params {
 		if val != "" {
 			v.Set(k, val)
 		}
 	}
-	return c.getJSON("/api/hid", v)
+	return c.getJSONWithTimeout("/api/hid", v, timeout)
 }
 
 // ProbeHost 检查某 IP/主机是否运行 esp32-omni HTTP 服务。

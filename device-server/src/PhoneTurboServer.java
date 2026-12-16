@@ -391,7 +391,8 @@ public class PhoneTurboServer {
                 int polls = 0;
                 while (true) {
                     polls++;
-                    List<NodeItem> hits = findByTextFast(keyword);
+                    // 与 WAIT_TEXT 一致：首轮及每 4 轮才做一次全树回退扫描，等待广告/加载框消失时大幅降低 Binder 遍历开销
+                    List<NodeItem> hits = findByTextFast(keyword, (polls == 1 || polls % 4 == 0));
                     if (hits.isEmpty()) {
                         return "{\"ok\":true,\"gone\":true,\"polls\":" + polls
                                 + ",\"elapsed_ms\":" + elapsedMs(t0) + "}";
@@ -593,7 +594,7 @@ public class PhoneTurboServer {
 
     private String getCurrentPackage() {
         synchronized (uiLock) {
-            AccessibilityNodeInfo root = uiAutomation.getRootInActiveWindow();
+            AccessibilityNodeInfo root = getRootFast();
             if (root == null) return "";
             try {
                 CharSequence pkg = root.getPackageName();

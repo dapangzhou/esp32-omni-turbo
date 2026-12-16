@@ -125,6 +125,26 @@ func (c *Client) TryQuickPing() (*InfoResp, bool) {
 	return &resp, true
 }
 
+// TryQuickInfo 单次 INFO 读取热内核完整状态（~10ms）；内核未就绪时直接返回 false，不触发冷启动部署。
+func (c *Client) TryQuickInfo() (*InfoResp, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := c.dialLocalLocked(350 * time.Millisecond); err != nil {
+		return nil, false
+	}
+	magic, payload, err := c.roundTripLocked("INFO", 600*time.Millisecond)
+	if err != nil || magic != "JSON" {
+		c.resetConnLocked()
+		return nil, false
+	}
+	var resp InfoResp
+	if json.Unmarshal(payload, &resp) != nil || !resp.OK || resp.Version != ExpectedVersion {
+		c.resetConnLocked()
+		return nil, false
+	}
+	return &resp, true
+}
+
 // EnsureReady 确保手机端已部署最新 PhoneTurboServer 并建立本地端口转发。
 // 热路径：若未显式指定其他 serial 且本地转发端口 PING 通过，零 adb 调用瞬间放行！
 func (c *Client) EnsureReady(forceRestart bool) error {
@@ -352,6 +372,15 @@ func (c *Client) Info() (*InfoResp, error) {
 
 func (c *Client) Tap(x, y int) (map[string]any, error) {
 	return c.CallJSON(fmt.Sprintf("TAP\t%d\t%d", x, y), 4*time.Second)
+}
+
+// TapHold 在 (x, y) 按住指定毫秒实现长按（DOWN/UP 之间插入 holdMs 延时）。
+func (c *Client) TapHold(x, y, holdMs int) (map[string]any, error) {
+	if holdMs < 8 {
+		holdMs = 8
+	}
+	timeout := time.Duration(holdMs)*time.Millisecond + 4*time.Second
+	return c.CallJSON(fmt.Sprintf("TAP\t%d\t%d\t%d", x, y, holdMs), timeout)
 }
 
 func (c *Client) Swipe(x1, y1, x2, y2, durMs int, natural bool) (map[string]any, error) {

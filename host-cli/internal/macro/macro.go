@@ -21,6 +21,8 @@ type Runner struct {
 	ESP           *esp32.Client
 	Serial        string
 	DefaultEngine string // "daemon" | "adb" | "esp32"
+	screenW       int
+	screenH       int
 }
 
 // Run 执行分号分隔的批处理动作宏。
@@ -91,7 +93,13 @@ func (r *Runner) Run(script string) ([]map[string]any, error) {
 			if err1 != nil || err2 != nil {
 				return results, fmt.Errorf("tap 坐标无效: %s", rawStep)
 			}
-			res, err := r.doTap(x, y, stepEngine)
+			holdMs := 8
+			if len(filtered) > 3 {
+				if v, e := strconv.Atoi(filtered[3]); e == nil && v > 0 {
+					holdMs = v
+				}
+			}
+			res, err := r.doTap(x, y, holdMs, stepEngine)
 			if err != nil {
 				return results, err
 			}
@@ -131,7 +139,7 @@ func (r *Runner) Run(script string) ([]map[string]any, error) {
 				}
 				tx := int(wres["x"].(float64))
 				ty := int(wres["y"].(float64))
-				tres, err := r.doTap(tx, ty, "esp32")
+				tres, err := r.doTap(tx, ty, 8, "esp32")
 				if err != nil {
 					return results, err
 				}
@@ -282,24 +290,32 @@ func (r *Runner) ensureSerial() (string, error) {
 }
 
 func (r *Runner) screenDims() (int, int) {
+	if r.screenW > 0 && r.screenH > 0 {
+		return r.screenW, r.screenH
+	}
 	if r.Dev != nil {
 		if info, err := r.Dev.Info(); err == nil && info.Width > 0 && info.Height > 0 {
-			return info.Width, info.Height
+			r.screenW, r.screenH = info.Width, info.Height
+			return r.screenW, r.screenH
 		}
 	}
 	return 10000, 10000
 }
 
-func (r *Runner) doTap(x, y int, eng string) (map[string]any, error) {
+func (r *Runner) doTap(x, y, holdMs int, eng string) (map[string]any, error) {
+	if holdMs <= 0 {
+		holdMs = 8
+	}
 	t0 := time.Now()
 	switch eng {
 	case "esp32":
 		w, h := r.screenDims()
 		res, err := r.ESP.RPC(map[string]any{
-			"cmd":    "tap",
-			"pts":    []float64{float64(x), float64(y)},
-			"width":  w,
-			"height": h,
+			"cmd":     "tap",
+			"pts":     []float64{float64(x), float64(y)},
+			"width":   w,
+			"height":  h,
+			"hold_ms": holdMs,
 		}, 8*time.Second)
 		if err != nil {
 			return nil, err
@@ -307,18 +323,25 @@ func (r *Runner) doTap(x, y int, eng string) (map[string]any, error) {
 		if res["status"] != "ok" && res["ok"] != true {
 			return nil, fmt.Errorf("ESP32 点击失败: %v", res)
 		}
-		return map[string]any{"ok": true, "engine": "esp32", "x": x, "y": y, "elapsed_ms": time.Since(t0).Milliseconds()}, nil
+		return map[string]any{"ok": true, "engine": "esp32", "x": x, "y": y, "hold_ms": holdMs, "elapsed_ms": time.Since(t0).Milliseconds()}, nil
 	case "adb":
 		serial, err := r.ensureSerial()
 		if err != nil {
 			return nil, err
 		}
-		_, err = r.ADB.Shell(serial, fmt.Sprintf("input tap %d %d", x, y), 5*time.Second)
+		cmd := fmt.Sprintf("input tap %d %d", x, y)
+		if holdMs > 20 {
+			cmd = fmt.Sprintf("input swipe %d %d %d %d %d", x, y, x, y, holdMs)
+		}
+		_, err = r.ADB.Shell(serial, cmd, 5*time.Second+time.Duration(holdMs)*time.Millisecond)
 		if err != nil {
 			return nil, err
 		}
 		return map[string]any{"ok": true, "engine": "adb", "x": x, "y": y, "elapsed_ms": time.Since(t0).Milliseconds()}, nil
 	default:
+		if holdMs > 8 {
+			return r.Dev.TapHold(x, y, holdMs)
+		}
 		return r.Dev.Tap(x, y)
 	}
 }
@@ -337,7 +360,7 @@ func (r *Runner) doTapText(kw string, idx int, optional bool, eng string) (map[s
 			return nil, fmt.Errorf("未找到包含 '%s' 的控件（find %dms）", kw, resp.ElapsedMs)
 		}
 		target := resp.Nodes[idx]
-		tres, err := r.doTap(target.X, target.Y, "esp32")
+		tres, err := r.doTap(target.X, target.Y, 8, "esp32")
 		if err != nil {
 			return nil, err
 		}

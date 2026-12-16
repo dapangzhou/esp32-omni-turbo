@@ -32,7 +32,7 @@ func NewClient() *Client {
 // InfoQuick 350ms 快速探活（优先探测 ESP32-Omni BLE HID，兼容旧版 esp32agent）。
 func (c *Client) InfoQuick() map[string]any {
 	if c.Omni != nil {
-		if st, err := c.Omni.Hid(map[string]string{"action": "status"}); err == nil {
+		if st, err := c.Omni.HidTimeout(map[string]string{"action": "status"}, 350*time.Millisecond); err == nil {
 			conn, _ := st["connected"].(bool)
 			status := "standby"
 			if conn {
@@ -67,7 +67,7 @@ func (c *Client) InfoQuick() map[string]any {
 // RPC 向 ESP32-S3 发送物理操控指令（tap / swipe / button / keys / text / info），优先经 ESP32-Omni /api/hid。
 func (c *Client) RPC(payload map[string]any, timeout time.Duration) (map[string]any, error) {
 	if c.Omni != nil {
-		if res, err := c.rpcOmniHid(payload); err == nil {
+		if res, err := c.rpcOmniHid(payload, timeout); err == nil {
 			return res, nil
 		}
 	}
@@ -79,8 +79,12 @@ func (c *Client) RPC(payload map[string]any, timeout time.Duration) (map[string]
 	return c.fallbackCLI(payload)
 }
 
-func (c *Client) rpcOmniHid(payload map[string]any) (map[string]any, error) {
+func (c *Client) rpcOmniHid(payload map[string]any, timeout time.Duration) (map[string]any, error) {
 	cmdName, _ := payload["cmd"].(string)
+	hidTimeout := timeout
+	if hidTimeout <= 0 {
+		hidTimeout = 5 * time.Second
+	}
 	wrap := func(res map[string]any, err error) (map[string]any, error) {
 		if err != nil {
 			return nil, err
@@ -99,7 +103,7 @@ func (c *Client) rpcOmniHid(payload map[string]any) (map[string]any, error) {
 	}
 	switch cmdName {
 	case "info":
-		return wrap(c.Omni.Hid(map[string]string{"action": "status"}))
+		return wrap(c.Omni.HidTimeout(map[string]string{"action": "status"}, hidTimeout))
 	case "tap":
 		pts := toFloats(payload["pts"])
 		if len(pts) < 2 {
@@ -109,7 +113,11 @@ func (c *Client) rpcOmniHid(payload map[string]any) (map[string]any, error) {
 		if pts[0] <= 1.0 && pts[1] <= 1.0 {
 			nx, ny = pts[0], pts[1]
 		}
-		return wrap(c.Omni.Hid(map[string]string{"action": "tap", "nx": fmt.Sprintf("%.4f", nx), "ny": fmt.Sprintf("%.4f", ny)}))
+		params := map[string]string{"action": "tap", "nx": fmt.Sprintf("%.4f", nx), "ny": fmt.Sprintf("%.4f", ny)}
+		if hold := toFloat(payload["hold_ms"]); hold > 0 {
+			params["hold_ms"] = fmt.Sprintf("%d", int(hold))
+		}
+		return wrap(c.Omni.HidTimeout(params, hidTimeout))
 	case "swipe":
 		pts := toFloats(payload["pts"])
 		if len(pts) < 4 {
@@ -129,7 +137,7 @@ func (c *Client) rpcOmniHid(payload map[string]any) (map[string]any, error) {
 		if dur := toFloat(payload["dur_ms"]); dur > 0 {
 			params["dur_ms"] = fmt.Sprintf("%d", int(dur))
 		}
-		return wrap(c.Omni.Hid(params))
+		return wrap(c.Omni.HidTimeout(params, hidTimeout))
 	case "button", "keys":
 		k := strings.ToLower(strings.TrimSpace(fmt.Sprint(payload["text"])))
 		actMap := map[string]string{
@@ -141,9 +149,9 @@ func (c *Client) rpcOmniHid(payload map[string]any) (map[string]any, error) {
 		if !ok {
 			return nil, fmt.Errorf("不支持的按键: %s", k)
 		}
-		return wrap(c.Omni.Hid(map[string]string{"action": act}))
+		return wrap(c.Omni.HidTimeout(map[string]string{"action": act}, hidTimeout))
 	case "text":
-		return wrap(c.Omni.Hid(map[string]string{"action": "text", "text": fmt.Sprint(payload["text"])}))
+		return wrap(c.Omni.HidTimeout(map[string]string{"action": "text", "text": fmt.Sprint(payload["text"])}, hidTimeout))
 	default:
 		return nil, fmt.Errorf("不支持的 omni hid 命令: %s", cmdName)
 	}

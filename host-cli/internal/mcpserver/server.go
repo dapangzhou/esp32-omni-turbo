@@ -214,11 +214,12 @@ func ToolDefinitions() []toolDef {
 		},
 		{
 			Name:        "phone_tap",
-			Description: "Tap at native screen pixel coordinates (x, y).",
+			Description: "Tap at native screen pixel coordinates (x, y). Set hold_ms (~600-800) for a long press.",
 			InputSchema: objSchema([]string{"x", "y"}, map[string]any{
-				"x":      intProp("X coordinate in native screen pixels."),
-				"y":      intProp("Y coordinate in native screen pixels."),
-				"engine": engineProp,
+				"x":       intProp("X coordinate in native screen pixels."),
+				"y":       intProp("Y coordinate in native screen pixels."),
+				"hold_ms": intProp("Hold duration in milliseconds for long press (default 8; use ~600-800 for long press)."),
+				"engine":  engineProp,
 			}),
 		},
 		{
@@ -433,8 +434,8 @@ func (s *Server) callTool(name string, args map[string]any) map[string]any {
 		}()
 		go func() {
 			defer wg.Done()
-			// 单次 INFO 直达替代 PING + INFO 双往返，砍半 L5 延迟
-			if full, err := s.Dev.Info(); err == nil {
+			// 单次 INFO 读热内核全量状态；内核未就绪时不触发冷启动部署
+			if full, ok := s.Dev.TryQuickInfo(); ok {
 				s.lastInfoMu.Lock()
 				s.lastInfo = full
 				s.lastInfoAt = time.Now()
@@ -567,8 +568,12 @@ func (s *Server) callTool(name string, args map[string]any) map[string]any {
 		if x < 0 || y < 0 {
 			return textResult("missing valid integer coordinates x, y", true)
 		}
+		holdMs := intArg("hold_ms", 8)
+		if holdMs <= 0 {
+			holdMs = 8
+		}
 		r := s.newRunner(engine)
-		steps, err := r.Run(fmt.Sprintf("tap %d %d", x, y))
+		steps, err := r.Run(fmt.Sprintf("tap %d %d %d", x, y, holdMs))
 		if err != nil {
 			return textResult(err.Error(), true)
 		}

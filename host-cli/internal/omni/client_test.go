@@ -1,6 +1,12 @@
 package omni
 
-import "testing"
+import (
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+)
 
 func TestExtractWavPCM(t *testing.T) {
 	// 构造带 FLLR 扩展块的 WAV（模拟 macOS afconvert 输出格式）
@@ -22,5 +28,22 @@ func TestExtractWavPCM(t *testing.T) {
 	pcm := extractWavPCM(wav)
 	if len(pcm) != 6 || pcm[0] != 0x11 || pcm[5] != 0x66 {
 		t.Fatalf("extractWavPCM failed: got %x", pcm)
+	}
+}
+
+func TestHidTimeout(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(300 * time.Millisecond)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer srv.Close()
+
+	c := NewClient(strings.TrimPrefix(srv.URL, "http://"))
+	t0 := time.Now()
+	if _, err := c.HidTimeout(map[string]string{"action": "status"}, 80*time.Millisecond); err == nil {
+		t.Fatal("expected timeout error when ESP32 responds slower than the request timeout")
+	}
+	if elapsed := time.Since(t0); elapsed > 250*time.Millisecond {
+		t.Fatalf("request timeout not enforced: elapsed=%v", elapsed)
 	}
 }

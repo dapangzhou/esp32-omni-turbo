@@ -190,12 +190,8 @@ func cmdStatus(adbCli *adb.Client, devCli *device.Client, espCli *esp32.Client) 
 	}()
 	go func() {
 		defer wg.Done()
-		if info, ok := devCli.TryQuickPing(); ok {
-			if full, err := devCli.Info(); err == nil {
-				l5Status = full
-				return
-			}
-			l5Status = info
+		if full, ok := devCli.TryQuickInfo(); ok {
+			l5Status = full
 			return
 		}
 		l5Status = map[string]any{"ok": false, "status": "standby", "hint": "首次执行操控命令或 `phone-turbo server start` 将在 ~300ms 内自动拉起"}
@@ -297,12 +293,9 @@ func cmdServer(devCli *device.Client, rest []string) error {
 		}
 		printJSON(map[string]any{"ok": true, "action": "stop", "elapsed_ms": time.Since(t0).Milliseconds()})
 	case "status":
-		if _, ok := devCli.TryQuickPing(); ok {
-			info, err := devCli.Info()
-			if err == nil {
-				printJSON(info)
-				return nil
-			}
+		if info, ok := devCli.TryQuickInfo(); ok {
+			printJSON(info)
+			return nil
 		}
 		printJSON(map[string]any{"ok": false, "running": false, "dex_hash": device.EmbeddedHash()})
 	default:
@@ -437,26 +430,39 @@ func cmdFind(devCli *device.Client, rest []string) error {
 		return err
 	}
 	printJSON(map[string]any{
-		"ok":         true,
-		"device_ms":  resp.ElapsedMs,
-		"total_ms":   time.Since(t0).Milliseconds(),
-		"count":      resp.Count,
-		"nodes":      resp.Nodes,
+		"ok":        true,
+		"device_ms": resp.ElapsedMs,
+		"total_ms":  time.Since(t0).Milliseconds(),
+		"count":     resp.Count,
+		"nodes":     resp.Nodes,
 	})
 	return nil
 }
 
 func cmdTap(adbCli *adb.Client, devCli *device.Client, espCli *esp32.Client, opts globalOpts, rest []string) error {
-	if len(rest) < 2 {
-		return errors.New("用法: phone-turbo tap <x> <y>")
+	hold := 8
+	var pos []string
+	for i := 0; i < len(rest); i++ {
+		if rest[i] == "--hold" && i+1 < len(rest) {
+			hold, _ = strconv.Atoi(rest[i+1])
+			i++
+			continue
+		}
+		pos = append(pos, rest[i])
 	}
-	x, err1 := strconv.Atoi(rest[0])
-	y, err2 := strconv.Atoi(rest[1])
+	if len(pos) < 2 {
+		return errors.New("用法: phone-turbo tap <x> <y> [--hold ms]")
+	}
+	x, err1 := strconv.Atoi(pos[0])
+	y, err2 := strconv.Atoi(pos[1])
 	if err1 != nil || err2 != nil {
 		return errors.New("坐标必须为整数")
 	}
+	if hold <= 0 {
+		hold = 8
+	}
 	r := &macro.Runner{ADB: adbCli, Dev: devCli, ESP: espCli, Serial: opts.Serial, DefaultEngine: opts.Engine}
-	steps, err := r.Run(fmt.Sprintf("tap %d %d", x, y))
+	steps, err := r.Run(fmt.Sprintf("tap %d %d %d", x, y, hold))
 	if err != nil {
 		return err
 	}
@@ -765,7 +771,7 @@ func printUsage() {
   info / current        毫秒级查询分辨率、亮屏状态与当前前台包名
   ui [--filter kw]      可见子树剪枝抓取当前屏幕控件树（支持 --json / --all-windows）
   find <kw>             5ms 级系统原生关键词定位控件坐标
-  tap <x> <y>           点击像素坐标
+  tap <x> <y> [--hold ms] 点击像素坐标（--hold 600 为长按）
   tap-text <kw>         原生极速文字定位并点击（支持 --index N / --optional）
   wait-text <kw>        手机本地高频轮询等待文字出现（支持 --timeout 5 --tap）
   wait-gone <kw>        等待加载框或开屏广告消失（支持 --timeout 5）
