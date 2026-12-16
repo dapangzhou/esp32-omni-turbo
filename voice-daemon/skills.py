@@ -24,7 +24,9 @@ import socket
 import subprocess
 import threading
 import time
+import urllib.error
 import urllib.parse
+import urllib.request
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -81,6 +83,7 @@ VOICE_APPS: list[tuple[str, str]] = [
     ("b站", "哔哩哔哩"),
     ("网易云", "网易云"),
     ("微博", "微博"),
+    ("梦幻西游", "梦幻西游"),
     ("夸克", "夸克"),
     ("百度", "百度"),
     ("东方财富", "东方财富"),
@@ -461,6 +464,7 @@ class VoiceSkillRouter:
         runner: Callable[[list[str]], tuple[int, str, str]] | None = None,
         llm_client: OpenAICompatChatClient | None = None,
         enable_llm: bool = True,
+        mhxy_url: str = "",
     ) -> None:
         omni_host = omni_host or default_omni_host()
         self.omni_host = omni_host
@@ -480,6 +484,7 @@ class VoiceSkillRouter:
             self._omni_http_host, self._omni_http_port = raw_host, 80
         self._omni_http_lock = threading.Lock()
         self._omni_http_conn: http.client.HTTPConnection | None = None
+        self.mhxy_url = (mhxy_url or os.environ.get("MHXY_CONTROL_URL", "http://127.0.0.1:19850")).rstrip("/")
 
     def _default_runner(self, cmd: list[str]) -> tuple[int, str, str]:
         if self.dry_run:
@@ -533,6 +538,17 @@ class VoiceSkillRouter:
                 if got is not None:
                     return got
         return self._runner([self.phone_bin, "omni", "--host", self.omni_host, *args])
+
+    def _mhxy_http(self, path: str, timeout: float = 2.0) -> tuple[int, str, str]:
+        try:
+            req = urllib.request.Request(self.mhxy_url + path, method="GET")
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return 0, resp.read().decode("utf-8", errors="replace"), ""
+        except urllib.error.HTTPError as e:
+            body = e.read().decode("utf-8", errors="replace")
+            return e.code, body, ""
+        except Exception as e:
+            return 1, "", str(e)
 
     @staticmethod
     def _map_omni_rest_path(args: tuple[str, ...]) -> str:
@@ -719,6 +735,46 @@ class VoiceSkillRouter:
                 f"定时{mins}分钟 仅浏览不点赞",
                 emotion="laughing",
             )
+
+        # 3.5 梦幻西游手游自动化（方案 B：电脑端 MaaFramework + L5/ESP32）
+        if any(k in low for k in ("停止任务", "停止自动任务", "停止挂机", "停止脚本", "结束任务", "别挂了")):
+            rc, body, err = self._mhxy_http("/stop")
+            if rc == 0:
+                return SkillResult(True, "mhxy_stop", "好的，已停止梦幻西游自动任务。", "已停止任务", "梦幻自动化已停止", emotion="relaxed")
+            return SkillResult(True, "mhxy_stop", f"停止任务失败：{err[:18]}", "停止失败", "控制服务未响应", emotion="sad")
+
+        mhxy_task = None
+        if any(k in low for k in ("师门", "抓鬼", "捉鬼", "宝图", "帮派签到")) and any(
+            k in low for k in ("开始", "自动", "帮我", "运行", "脚本", "挂机")
+        ):
+            if "师门" in low:
+                mhxy_task = ("shimen_renwu", "师门任务")
+            elif "宝图" in low:
+                mhxy_task = ("baotu_renwu", "宝图任务")
+            elif "帮派签到" in low:
+                mhxy_task = ("bangpai_qiandao", "帮派签到")
+            else:
+                mhxy_task = ("zhuogui_hundui", "捉鬼任务")
+        if mhxy_task is not None:
+            entry, label = mhxy_task
+            rc, body, err = self._mhxy_http(f"/start?task={entry}")
+            if rc == 0:
+                return SkillResult(True, "mhxy_start", f"好的，已开始自动{label}。", f"自动{label}", "梦幻西游自动化运行中", emotion="laughing")
+            if rc == 409 or "运行" in body:
+                return SkillResult(True, "mhxy_running", "梦幻西游自动化任务已经在运行中了。", "任务运行中", body[:24], emotion="cool")
+            return SkillResult(True, "mhxy_start", f"启动{label}失败，请确认电脑控制服务已启动。", "启动失败", (err or body)[:20], emotion="sad")
+        if any(k in low for k in ("任务进度", "梦幻进度", "挂机进度", "自动任务状态")):
+            rc, body, err = self._mhxy_http("/status")
+            if rc == 0:
+                try:
+                    st = json.loads(body)
+                    if st.get("state") == "running":
+                        speech = f"当前正在运行{st.get('task', '自动化任务')}，已运行{int(st.get('elapsed_ms', 0)) // 1000}秒。"
+                        return SkillResult(True, "mhxy_status", speech, "任务运行中", str(st.get("task", ""))[:24], emotion="cool")
+                    return SkillResult(True, "mhxy_status", "当前没有正在运行的梦幻西游自动化任务。", "任务空闲", "无运行中任务", emotion="relaxed")
+                except Exception:
+                    pass
+            return SkillResult(True, "mhxy_status", "无法读取自动化任务状态。", "状态未知", "控制服务未响应", emotion="confused")
 
         # 4. 手机快捷导航
         if any(k in low for k in ("返回桌面", "回到桌面", "回主页", "回到主页", "手机主页")):

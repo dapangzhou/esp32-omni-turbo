@@ -341,6 +341,55 @@ class TestVoiceSkills(unittest.TestCase):
             vd.synth_pcm16 = orig_synth
 
 
+    def test_mhxy_control_intents(self) -> None:
+        import json as _json
+        import threading
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+
+        seen: list[str] = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                seen.append(self.path)
+                if self.path.startswith("/status"):
+                    body = {"ok": True, "state": "running", "task": "shimen_renwu", "elapsed_ms": 5000}
+                else:
+                    body = {"ok": True, "state": "running"}
+                data = _json.dumps(body).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+        srv = HTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.shutdown)
+        router = VoiceSkillRouter(
+            omni_host="192.168.31.204",
+            dry_run=True,
+            runner=lambda cmd: (0, '{"ok":true}', ""),
+            llm_client=FakeLLM(),
+            mhxy_url=f"http://127.0.0.1:{srv.server_address[1]}",
+        )
+        r = router.route("开始师门任务")
+        self.assertEqual(r.intent, "mhxy_start")
+        self.assertIn("师门", r.speech)
+        r = router.route("任务进度")
+        self.assertEqual(r.intent, "mhxy_status")
+        self.assertIn("运行", r.speech)
+        r = router.route("停止任务")
+        self.assertEqual(r.intent, "mhxy_stop")
+        r = router.route("打开梦幻西游")
+        self.assertEqual(r.intent, "phone_open")
+        self.assertTrue(any(p.startswith("/start?task=shimen_renwu") for p in seen))
+        self.assertIn("/status", seen)
+        self.assertIn("/stop", seen)
+
+
     def test_default_omni_host_env(self) -> None:
         import os
         from skills import default_omni_host
