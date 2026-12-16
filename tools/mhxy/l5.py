@@ -91,7 +91,7 @@ class L5Client:
     def info(self) -> dict:
         return self.call_json("INFO")
 
-    def shot_bgr(self, quality: int = 95, max_size: int = 0, timeout: float = 10.0) -> np.ndarray:
+    def shot_bgr(self, quality: int = 85, max_size: int = 0, timeout: float = 10.0) -> np.ndarray:
         magic, payload = self.raw_call(f"SHOT\t{max_size}\t{quality}", timeout=timeout)
         if magic != "JPEG":
             raise L5Error(f"截图返回非 JPEG 帧: {magic}")
@@ -118,3 +118,9 @@ class L5Client:
         safe = content.replace("\t", " ").replace("\n", " ")
         return self.call_json("TEXT\t" + safe, timeout=8.0)
 
+
+def ensure_phone_ready(runner: Callable[[list[str]], subprocess.CompletedProcess[str]] | None = None) -> None:
+    run = runner or (lambda args: subprocess.run(args, capture_output=True, text=True, timeout=15.0))
+    res = run([phone_turbo_bin(), "status"])
+    if res.returncode != 0:
+        raise L5Error(f"phone-turbo status 失败: {res.stderr.strip()[:200]}")
