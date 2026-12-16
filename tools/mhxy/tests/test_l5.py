@@ -1,5 +1,6 @@
 import json
 import socket
+import subprocess
 import struct
 import threading
 import unittest
@@ -7,7 +8,7 @@ import unittest
 import cv2
 import numpy as np
 
-from tools.mhxy.l5 import L5Client, L5Error
+from tools.mhxy.l5 import L5Client, L5Error, ensure_phone_ready
 
 
 def _recv_line(conn: socket.socket) -> str:
@@ -115,7 +116,7 @@ class TestL5ConnectionReuse(unittest.TestCase):
         cli.tap(5, 6)
         cli.shot_bgr()
         self.assertEqual(srv.conn_count, 1)
-        self.assertEqual(srv.lines, ["INFO", "TAP\t5\t6\t40", "SHOT\t0\t95"])
+        self.assertEqual(srv.lines, ["INFO", "TAP\t5\t6\t40", "SHOT\t0\t85"])
 
     def test_reconnects_after_peer_close(self) -> None:
         srv = FakeL5Server()
@@ -137,7 +138,7 @@ class TestL5Client(unittest.TestCase):
     def test_shot_decodes_jpeg(self) -> None:
         img = self.cli.shot_bgr()
         self.assertEqual(img.shape, (4, 6, 3))
-        self.assertEqual(self.srv.lines[-1], "SHOT\t0\t95")
+        self.assertEqual(self.srv.lines[-1], "SHOT\t0\t85")
 
     def test_tap_swipe_key_text(self) -> None:
         self.cli.tap(10, 20, 35)
@@ -153,3 +154,17 @@ class TestL5Client(unittest.TestCase):
         with self.assertRaises(L5Error):
             self.cli.call_json("FAIL")
 
+
+
+class TestEnsurePhoneReady(unittest.TestCase):
+    def test_ok_and_failure(self) -> None:
+        seen = []
+        def ok_runner(args):
+            seen.append(args)
+            return subprocess.CompletedProcess(args, 0, "", "")
+        ensure_phone_ready(ok_runner)
+        self.assertEqual(seen[0][1:], ["status"])
+        def bad_runner(args):
+            return subprocess.CompletedProcess(args, 1, "", "offline")
+        with self.assertRaises(L5Error):
+            ensure_phone_ready(bad_runner)

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import signal
 import sys
 import time
@@ -45,6 +46,7 @@ class MhxySession:
         backend=None,
         device=None,
         controller=None,
+        agent_bridge=None,
     ) -> None:
         self.repo_dir = Path(repo_dir)
         self.server = server
@@ -56,6 +58,8 @@ class MhxySession:
         self._backend = backend
         self._device = device
         self._controller = controller
+        self._agent_bridge = agent_bridge
+        self._agent = None
         self.controller = None
         self.resource = None
         self.tasker = None
@@ -93,6 +97,14 @@ class MhxySession:
             from maa.resource import Resource
             from maa.tasker import Tasker
 
+            if os.environ.get("MHXY_DEBUG_LOG") == "1":
+                try:
+                    from maa.define import LoggingLevelEnum
+
+                    Tasker.set_stdout_level(LoggingLevelEnum.Info)
+                except Exception:
+                    pass
+
             controller = self._controller or MhxyController(device)
             if not controller.post_connection().wait().succeeded:
                 raise RuntimeError("MhxyController 连接手机失败")
@@ -102,11 +114,21 @@ class MhxySession:
             for p in resource_paths(self.repo_dir, self.server, native_view=self.native_view):
                 if not resource.post_bundle(p).wait().succeeded:
                     raise RuntimeError(f"加载 Maa 资源失败: {p}")
+            from tools.mhxy.tuning import build_fast_overrides
+
+            overrides = build_fast_overrides(self.repo_dir)
+            if not resource.override_pipeline(overrides):
+                raise RuntimeError("应用快速时延覆盖失败")
             self.resource = resource
             tasker = Tasker()
             if not tasker.bind(resource, controller):
                 raise RuntimeError("Tasker 绑定 Resource/Controller 失败")
             self.tasker = tasker
+            from tools.mhxy.agent import AgentBridge
+
+            bridge = self._agent_bridge if self._agent_bridge is not None else AgentBridge(self.repo_dir)
+            bridge.start(resource, controller, tasker)
+            self._agent = bridge
             return self
         except Exception:
             self.close()
@@ -146,6 +168,12 @@ class MhxySession:
         try:
             self.stop_task(3.0)
         finally:
+            if self._agent is not None:
+                try:
+                    self._agent.close()
+                except Exception:
+                    pass
+                self._agent = None
             if self._l5_client is not None:
                 try:
                     self._l5_client.close()
