@@ -209,6 +209,14 @@ public class PhoneTurboServer {
         }
     }
 
+    // 原生旋转（横屏/竖屏）下 getBaseDisplaySize 可能仍返回竖屏物理尺寸，允许交换后的横屏坐标范围。
+    private boolean inDisplayBounds(float x, float y) {
+        if (x < 0 || y < 0) return false;
+        boolean portrait = x < cachedWidth && y < cachedHeight;
+        boolean landscape = x < cachedHeight && y < cachedWidth;
+        return portrait || landscape;
+    }
+
     private boolean isScreenInteractive() {
         if (powerManager != null && isInteractiveMethod != null) {
             try {
@@ -298,7 +306,7 @@ public class PhoneTurboServer {
                 int holdMs = parts.length > 3 ? parseInt(parts[3], 8) : 8;
                 int count = parts.length > 4 ? Math.max(1, Math.min(5, parseInt(parts[4], 1))) : 1;
                 ensureDisplaySizeFresh();
-                if (x < 0 || y < 0 || x >= cachedWidth || y >= cachedHeight) {
+                if (!inDisplayBounds(x, y)) {
                     return "{\"ok\":false,\"error\":" + jsonStr("坐标越界: (" + Math.round(x) + "," + Math.round(y)
                             + ") 超出屏幕 " + cachedWidth + "x" + cachedHeight) + "}";
                 }
@@ -320,8 +328,7 @@ public class PhoneTurboServer {
                 int durMs = parts.length > 5 ? parseInt(parts[5], 180) : 180;
                 boolean natural = parts.length <= 6 || !"0".equals(parts[6]);
                 ensureDisplaySizeFresh();
-                if (x1 < 0 || y1 < 0 || x1 >= cachedWidth || y1 >= cachedHeight
-                        || x2 < 0 || y2 < 0 || x2 >= cachedWidth || y2 >= cachedHeight) {
+                if (!inDisplayBounds(x1, y1) || !inDisplayBounds(x2, y2)) {
                     return "{\"ok\":false,\"error\":" + jsonStr("滑动坐标越界，屏幕 " + cachedWidth + "x" + cachedHeight) + "}";
                 }
                 injectSwipe(x1, y1, x2, y2, durMs, natural);
