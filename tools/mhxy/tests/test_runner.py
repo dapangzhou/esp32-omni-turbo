@@ -53,6 +53,15 @@ class TestRunnerHelpers(unittest.TestCase):
         sess.close()
         self.assertTrue(sess.tasker.stop_called)
 
+    def test_session_start_task_and_stop_task(self) -> None:
+        sess = MhxySession(Path("/tmp/mhxy"), screen_mode=False)
+        sess.tasker = FakeTasker()
+        job = sess.start_task("shimen_renwu")
+        self.assertTrue(job.done)
+        self.assertEqual(sess.tasker.entries, ["shimen_renwu"])
+        sess.stop_task(0.1)
+        self.assertTrue(sess.tasker.stop_called)
+
     def test_cli_list(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             tasks = Path(td) / "tasks"

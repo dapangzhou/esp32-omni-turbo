@@ -92,9 +92,9 @@ def main() -> None:
     lines.append("};")
     lines.append("")
     lines.append("static const uint8_t ZH12_BITMAPS[ZH12_COUNT][18] = {")
-    for g in glyphs:
-        row = ",".join(f"0x{b:02X}" for b in g)
-        lines.append(f"  {{{row}}},")
+    for i in range(0, len(glyphs), 6):
+        chunk = ",".join("{" + ",".join(f"0x{b:02X}" for b in g) + "}" for g in glyphs[i : i + 6])
+        lines.append(f"  {chunk},")
     lines.append("};")
     lines.append("")
     lines.append("inline const uint8_t* findZh12Glyph(uint16_t cp) {")

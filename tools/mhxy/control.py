@@ -1,8 +1,7 @@
 from __future__ import annotations
 
 import json
-import subprocess
-import sys
+import signal
 import threading
 import time
 import urllib.parse
@@ -10,8 +9,9 @@ from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from tools.mhxy.config import REPO_ROOT
 from tools.mhxy.tasks import load_tasks, resolve_task
+
+POLL_INTERVAL = 0.01
 
 
 class ControlService:
@@ -23,35 +23,64 @@ class ControlService:
         port: int = 19850,
         server: str = "官方混服",
         input_mode: str = "daemon",
-        cmd_builder=None,
-        popen=subprocess.Popen,
+        session_factory=None,
     ) -> None:
         self.repo_dir = Path(repo_dir)
         self.host = host
         self.port = port
         self.server_name = server
         self.input_mode = input_mode
-        self._popen = popen
-        self._cmd_builder = cmd_builder or self._default_cmd
+        self._session_factory = session_factory
         self._lock = threading.Lock()
-        self._proc: subprocess.Popen | None = None
+        self._session_lock = threading.Lock()
+        self._session = None
+        self._closed = False
         self._state = "idle"
         self._task = ""
         self._started_at = 0.0
         self._finished_at = 0.0
         self._returncode: int | None = None
-        self._stopping = False
+        self._job = None
+        self._stop_requested = threading.Event()
         self._log: deque[str] = deque(maxlen=40)
         self._httpd: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
 
-    def _default_cmd(self, entry: str) -> list[str]:
-        return [
-            sys.executable, "-u", "-m", "tools.mhxy.runner", "run", entry,
-            "--repo", str(self.repo_dir),
-            "--server", self.server_name,
-            "--input", self.input_mode,
-        ]
+    def _make_session(self):
+        if self._session_factory is not None:
+            return self._session_factory()
+        from tools.mhxy.runner import MhxySession
+
+        return MhxySession(self.repo_dir, server=self.server_name, input_mode=self.input_mode)
+
+    def _ensure_session(self):
+        with self._session_lock:
+            if self._closed:
+                raise RuntimeError("control service closed")
+            if self._session is None:
+                sess = self._make_session()
+                try:
+                    sess.open()
+                except Exception:
+                    try:
+                        sess.close()
+                    except Exception:
+                        pass
+                    raise
+                self._session = sess
+            return self._session
+
+    def prewarm(self) -> threading.Thread:
+        def worker() -> None:
+            try:
+                self._ensure_session()
+            except Exception as e:
+                with self._lock:
+                    self._log.append(f"prewarm failed: {e}")
+
+        t = threading.Thread(target=worker, daemon=True, name="mhxy-prewarm")
+        t.start()
+        return t
 
     def tasks(self) -> list[dict]:
         return [{"name": t.name, "entry": t.entry} for t in load_tasks(self.repo_dir)]
@@ -68,6 +97,7 @@ class ControlService:
                 "task": self._task,
                 "elapsed_ms": elapsed_ms,
                 "returncode": self._returncode,
+                "session_open": self._session is not None,
                 "log_tail": list(self._log),
             }
 
@@ -77,7 +107,23 @@ class ControlService:
         except ValueError as e:
             return 400, {"ok": False, "error": str(e)}
         with self._lock:
-            if self._proc is not None and self._proc.poll() is None:
+            if self._state == "running":
+                return 409, {
+                    "ok": False,
+                    "error": f"任务正在运行: {self._task}",
+                    "state": self._state,
+                    "task": self._task,
+                }
+        try:
+            sess = self._ensure_session()
+        except Exception as e:
+            with self._lock:
+                self._state = "error"
+                self._finished_at = time.time()
+                self._log.append(f"session open failed: {e}")
+            return 500, {"ok": False, "error": str(e)}
+        with self._lock:
+            if self._state == "running":
                 return 409, {
                     "ok": False,
                     "error": f"任务正在运行: {self._task}",
@@ -89,66 +135,61 @@ class ControlService:
             self._started_at = time.time()
             self._finished_at = 0.0
             self._returncode = None
-            self._stopping = False
+            self._stop_requested.clear()
             self._log.clear()
             try:
-                proc = self._popen(
-                    self._cmd_builder(entry),
-                    cwd=str(REPO_ROOT),
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT,
-                    text=True,
-                    bufsize=1,
-                )
+                job = sess.start_task(entry)
             except Exception as e:
                 self._state = "error"
                 self._finished_at = time.time()
-                self._proc = None
-                self._log.append(f"spawn failed: {e}")
+                self._log.append(f"start task failed: {e}")
                 return 500, {"ok": False, "error": str(e)}
-            self._proc = proc
-        threading.Thread(target=self._watch, args=(proc,), daemon=True, name="mhxy-job-watch").start()
+            self._job = job
+        threading.Thread(target=self._watch, args=(sess, job), daemon=True, name="mhxy-task-watch").start()
         return 200, {"ok": True, "state": "running", "task": entry}
 
-    def _watch(self, proc: subprocess.Popen) -> None:
+    def _watch(self, sess, job) -> None:
+        ok = False
         try:
-            if proc.stdout is not None:
-                for line in proc.stdout:
-                    with self._lock:
-                        if self._proc is not proc:
-                            return
-                        self._log.append(line.rstrip("\n"))
-            rc = proc.wait()
+            while not job.done:
+                if self._stop_requested.is_set():
+                    sess.stop_task(3.0)
+                    deadline = time.monotonic() + 3.0
+                    while not job.done and time.monotonic() < deadline:
+                        time.sleep(POLL_INTERVAL)
+                    break
+                time.sleep(POLL_INTERVAL)
+            ok = (not self._stop_requested.is_set()) and bool(job.succeeded)
         except Exception as e:
-            rc = -1
             with self._lock:
-                if self._proc is not proc:
-                    return
                 self._log.append(f"watch error: {e}")
         with self._lock:
-            if self._proc is not proc:
-                return
-            self._returncode = rc
-            self._finished_at = time.time()
-            self._state = "idle" if (rc == 0 or self._stopping) else "error"
+            if self._job is job:
+                self._finished_at = time.time()
+                if self._stop_requested.is_set():
+                    self._returncode = -15
+                    self._state = "idle"
+                else:
+                    self._returncode = 0 if ok else 1
+                    self._state = "idle" if ok else "error"
+                self._job = None
 
     def stop(self) -> tuple[int, dict]:
         with self._lock:
-            proc = self._proc
-            if proc is None or proc.poll() is not None:
+            if self._state != "running" or self._job is None:
                 return 200, {"ok": True, "state": self._state, "stopped": False}
             task = self._task
-            self._stopping = True
-        proc.terminate()
-        try:
-            proc.wait(timeout=8)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait(timeout=3)
+            self._stop_requested.set()
+        deadline = time.monotonic() + 8.0
+        while time.monotonic() < deadline:
+            with self._lock:
+                if self._state != "running":
+                    return 200, {"ok": True, "state": self._state, "stopped": True, "task": task}
+            time.sleep(POLL_INTERVAL)
         with self._lock:
             self._state = "idle"
             self._finished_at = time.time()
-            self._returncode = proc.returncode
+            self._returncode = -15
         return 200, {"ok": True, "state": "idle", "stopped": True, "task": task}
 
     def _make_handler(self):
@@ -197,11 +238,23 @@ class ControlService:
         return httpd
 
     def shutdown(self) -> None:
-        self.stop()
-        if self._httpd is not None:
-            self._httpd.shutdown()
-            self._httpd.server_close()
-            self._httpd = None
+        try:
+            self.stop()
+        finally:
+            with self._session_lock:
+                self._closed = True
+                sess = self._session
+                self._session = None
+            if sess is not None:
+                try:
+                    sess.close()
+                except Exception as e:
+                    with self._lock:
+                        self._log.append(f"session close failed: {e}")
+            if self._httpd is not None:
+                self._httpd.shutdown()
+                self._httpd.server_close()
+                self._httpd = None
 
 
 def serve_control(
@@ -213,7 +266,13 @@ def serve_control(
     input_mode: str = "daemon",
 ) -> None:
     svc = ControlService(repo_dir, host=host, port=port, server=server, input_mode=input_mode)
+
+    def _stop(signum, frame):
+        raise KeyboardInterrupt
+
+    old_term = signal.signal(signal.SIGTERM, _stop)
     svc.start_http()
+    svc.prewarm()
     print(json.dumps({"ok": True, "url": f"http://{host}:{svc.port}"}, ensure_ascii=False), flush=True)
     try:
         while True:
@@ -221,4 +280,5 @@ def serve_control(
     except KeyboardInterrupt:
         pass
     finally:
+        signal.signal(signal.SIGTERM, old_term)
         svc.shutdown()

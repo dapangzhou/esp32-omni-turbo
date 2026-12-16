@@ -4,6 +4,7 @@ import json
 import socket
 import struct
 import subprocess
+import threading
 from typing import Callable
 
 import cv2
@@ -31,24 +32,58 @@ class L5Client:
         self.host = host
         self.port = port
         self.timeout = timeout
+        self._sock: socket.socket | None = None
+        self._lock = threading.Lock()
+
+    def close(self) -> None:
+        with self._lock:
+            self._drop_locked()
+
+    def _drop_locked(self) -> None:
+        if self._sock is not None:
+            try:
+                self._sock.close()
+            except OSError:
+                pass
+            self._sock = None
+
+    def _connect_locked(self, timeout: float) -> socket.socket:
+        sock = socket.create_connection((self.host, self.port), timeout=timeout)
+        sock.settimeout(timeout)
+        self._sock = sock
+        return sock
 
     def raw_call(self, line: str, timeout: float | None = None) -> tuple[str, bytes]:
-        try:
-            with socket.create_connection((self.host, self.port), timeout=timeout or self.timeout) as s:
-                s.settimeout(timeout or self.timeout)
-                s.sendall((line + "\n").encode("utf-8"))
-                header = _recv_exact(s, 8)
-                magic = header[:4].decode("ascii", errors="replace")
-                size = struct.unpack(">I", header[4:8])[0]
-                return magic, _recv_exact(s, size)
-        except OSError as e:
-            raise L5Error(f"L5 内核连接失败 {self.host}:{self.port}: {e}") from e
+        if not line or "\n" in line or "\r" in line:
+            raise L5Error("L5 命令不合法")
+        eff = self.timeout if timeout is None else timeout
+        with self._lock:
+            last_err: Exception | None = None
+            for _ in (0, 1):
+                try:
+                    sock = self._sock or self._connect_locked(eff)
+                    sock.settimeout(eff)
+                    sock.sendall((line + "\n").encode("utf-8"))
+                    header = _recv_exact(sock, 8)
+                    magic = header[:4].decode("ascii", errors="replace")
+                    size = struct.unpack(">I", header[4:8])[0]
+                    return magic, _recv_exact(sock, size)
+                except TimeoutError as e:
+                    self._drop_locked()
+                    raise L5Error(f"L5 操作超时 {self.host}:{self.port}: {e}") from e
+                except (OSError, L5Error) as e:
+                    last_err = e
+                    self._drop_locked()
+            raise L5Error(f"L5 内核连接失败 {self.host}:{self.port}: {last_err}") from last_err
 
     def call_json(self, line: str, timeout: float | None = None) -> dict:
         magic, payload = self.raw_call(line, timeout=timeout)
         if magic != "JSON":
             raise L5Error(f"L5 返回非 JSON 帧: {magic}")
-        data = json.loads(payload.decode("utf-8"))
+        try:
+            data = json.loads(payload.decode("utf-8"))
+        except Exception as e:
+            raise L5Error(f"L5 返回非法 JSON: {e}") from e
         if not data.get("ok"):
             raise L5Error(str(data.get("error", "L5 命令失败")))
         return data
@@ -76,7 +111,8 @@ class L5Client:
         )
 
     def key(self, name: str) -> dict:
-        return self.call_json(f"KEY\t{name}", timeout=5.0)
+        safe = name.replace("\t", "").replace("\n", "").replace("\r", "")
+        return self.call_json(f"KEY\t{safe}", timeout=5.0)
 
     def text(self, content: str) -> dict:
         safe = content.replace("\t", " ").replace("\n", " ")

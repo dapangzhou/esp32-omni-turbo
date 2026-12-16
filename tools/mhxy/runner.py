@@ -10,6 +10,8 @@ from pathlib import Path
 from tools.mhxy.config import DEFAULT_CONTROL_PORT, DEFAULT_SCREEN, mhxy_repo_dir, phone_turbo_bin
 from tools.mhxy.tasks import load_tasks, resolve_task
 
+POLL_INTERVAL = 0.01
+
 SERVER_PATHS = {
     "官方混服": ["resource/base"],
     "官服": ["resource/base", "resource/NeteaseServer"],
@@ -53,6 +55,7 @@ class MhxySession:
         self.resource = None
         self.tasker = None
         self._screen_set = False
+        self._l5_client = None
 
     def open(self) -> "MhxySession":
         from tools.mhxy.backends import AutoFallbackBackend, DaemonBackend, Esp32HidBackend
@@ -67,7 +70,11 @@ class MhxySession:
             set_screen_mode(w, h, d)
             self._screen_set = True
         try:
-            l5 = self._l5 or L5Client()
+            if self._l5 is None:
+                l5 = L5Client()
+                self._l5_client = l5
+            else:
+                l5 = self._l5
             if self._backend is not None:
                 backend = self._backend
             else:
@@ -102,33 +109,46 @@ class MhxySession:
             self.close()
             raise
 
-    def run(self, entry: str, timeout: float | None = None) -> dict:
+    def start_task(self, entry: str):
         if self.tasker is None:
             raise RuntimeError("session 尚未 open()")
-        job = self.tasker.post_task(entry)
+        return self.tasker.post_task(entry)
+
+    def stop_task(self, timeout: float = 3.0) -> None:
+        if self.tasker is None:
+            return
+        try:
+            stop_job = self.tasker.post_stop()
+        except Exception:
+            return
+        deadline = time.monotonic() + max(0.05, timeout)
+        while not stop_job.done and time.monotonic() < deadline:
+            time.sleep(POLL_INTERVAL)
+
+    def run(self, entry: str, timeout: float | None = None) -> dict:
+        job = self.start_task(entry)
         deadline = time.monotonic() + timeout if timeout and timeout > 0 else None
         while not job.done:
             if deadline is not None and time.monotonic() >= deadline:
-                self.tasker.post_stop()
+                self.stop_task(3.0)
                 stop_deadline = time.monotonic() + 3.0
                 while not job.done and time.monotonic() < stop_deadline:
-                    time.sleep(0.05)
+                    time.sleep(POLL_INTERVAL)
                 return {"ok": False, "entry": entry, "status": "timeout"}
-            time.sleep(0.05)
+            time.sleep(POLL_INTERVAL)
         job.wait()
         return {"ok": bool(job.succeeded), "entry": entry, "status": "succeeded" if job.succeeded else "failed"}
 
     def close(self) -> None:
         try:
-            if self.tasker is not None:
+            self.stop_task(3.0)
+        finally:
+            if self._l5_client is not None:
                 try:
-                    stop_job = self.tasker.post_stop()
-                    deadline = time.monotonic() + 3.0
-                    while not stop_job.done and time.monotonic() < deadline:
-                        time.sleep(0.05)
+                    self._l5_client.close()
                 except Exception:
                     pass
-        finally:
+                self._l5_client = None
             if self._screen_set:
                 try:
                     from tools.mhxy.l5 import reset_screen_mode
