@@ -1,5 +1,5 @@
 #pragma once
-// 自动生成的 12x12 简体中文 1-bit 紧凑点阵字库（STHeiti Light 12px）
+// 自动生成的 12x12 简体中文 1-bit 紧凑点阵字库（STHeiti Light 12px，双固件共享）
 // 收录字数: 3811 | 索引表: 7622 B | 位图表: 68598 B
 #include <stdint.h>
 

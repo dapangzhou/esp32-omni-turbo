@@ -316,7 +316,7 @@ void setupHttpRoutes() {
   });
 
   server.on("/api/status", HTTP_GET, []() {
-    audio.sampleMicLevel();
+    if (!audio.pttActive) audio.sampleMicLevel();
     sendJson(200, buildStatusJson());
   });
 

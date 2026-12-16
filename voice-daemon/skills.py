@@ -20,7 +20,9 @@ import json
 import os
 import re
 import signal
+import socket
 import subprocess
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -85,7 +87,7 @@ CITY_COORDS: dict[str, tuple[float, float, str]] = {
     "温州": (28.0006, 120.6721, "Wenzhou"),
     "杭州": (30.2741, 120.1551, "Hangzhou"),
     "宁波": (29.8683, 121.5440, "Ningbo"),
-    "上海": (31.2304, 118.4737, "Shanghai") if False else (31.2304, 121.4737, "Shanghai"),
+    "上海": (31.2304, 121.4737, "Shanghai"),
     "北京": (39.9042, 116.4074, "Beijing"),
     "深圳": (22.5431, 114.0579, "Shenzhen"),
     "广州": (23.1291, 113.2644, "Guangzhou"),
@@ -367,26 +369,66 @@ class VoiceSkillRouter:
         self.enable_llm = enable_llm
         self.llm = llm_client if llm_client is not None else OpenAICompatChatClient()
 
+        raw_host = (omni_host or "").replace("http://", "").replace("https://", "").rstrip("/")
+        if ":" in raw_host:
+            h, p = raw_host.rsplit(":", 1)
+            self._omni_http_host, self._omni_http_port = h, int(p)
+        else:
+            self._omni_http_host, self._omni_http_port = raw_host, 80
+        self._omni_http_lock = threading.Lock()
+        self._omni_http_conn: http.client.HTTPConnection | None = None
+
     def _default_runner(self, cmd: list[str]) -> tuple[int, str, str]:
         if self.dry_run:
             return 0, '{"ok":true,"dry_run":true}', ""
         p = subprocess.run(cmd, capture_output=True, text=True, timeout=20.0)
         return p.returncode, p.stdout.strip(), p.stderr.strip()
 
+    def _reset_omni_http(self) -> None:
+        if self._omni_http_conn is not None:
+            try:
+                self._omni_http_conn.close()
+            except Exception:
+                pass
+            self._omni_http_conn = None
+
+    def _omni_http_get(self, path: str, timeout: float = 15.0) -> tuple[int, str, str] | None:
+        """复用 Keep-Alive 直连 ESP32 控制接口；断线自动重建重试一次，仍失败返回 None 交回 CLI 兜底。"""
+        with self._omni_http_lock:
+            for _ in range(2):
+                try:
+                    if self._omni_http_conn is None:
+                        self._omni_http_conn = http.client.HTTPConnection(
+                            self._omni_http_host, self._omni_http_port, timeout=timeout
+                        )
+                    conn = self._omni_http_conn
+                    conn.timeout = timeout
+                    if conn.sock is not None:
+                        conn.sock.settimeout(timeout)
+                    conn.request("GET", path, headers={"Connection": "keep-alive"})
+                    if conn.sock is not None:
+                        try:
+                            conn.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                        except OSError:
+                            pass
+                    resp = conn.getresponse()
+                    body = resp.read().decode("utf-8", errors="replace")
+                    status = resp.status
+                    if resp.will_close:
+                        self._reset_omni_http()
+                    return (0 if status < 400 else 1), body, ""
+                except Exception:
+                    self._reset_omni_http()
+            return None
+
     def _omni(self, *args: str) -> tuple[int, str, str]:
-        # 生产模式下直接 HTTP 直连 ESP32（免每次 fork 子进程），单测/dry_run 保留原 runner 契约
+        # 生产模式下直接 HTTP 直连 ESP32（Keep-Alive 复用连接，免每次 fork 子进程），单测/dry_run 保留原 runner 契约
         if not self._custom_runner and not self.dry_run and args:
             path = self._map_omni_rest_path(args)
             if path:
-                try:
-                    conn = http.client.HTTPConnection(self.omni_host, 80, timeout=15.0)
-                    conn.request("GET", path)
-                    resp = conn.getresponse()
-                    body = resp.read().decode("utf-8", errors="replace")
-                    conn.close()
-                    return (0 if resp.status < 400 else 1), body, ""
-                except Exception:
-                    pass
+                got = self._omni_http_get(path)
+                if got is not None:
+                    return got
         return self._runner([self.phone_bin, "omni", "--host", self.omni_host, *args])
 
     @staticmethod

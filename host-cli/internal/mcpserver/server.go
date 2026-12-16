@@ -171,11 +171,7 @@ func (s *Server) HandleRPC(req rpcMsg) *rpcMsg {
 
 // ToolDefinitions 返回全部 15 个 L5 MCP 工具定义与严格 JSON Schema。
 func ToolDefinitions() []toolDef {
-	engineProp := map[string]any{
-		"type":        "string",
-		"enum":        []string{"daemon", "adb", "esp32"},
-		"description": "Execution engine: daemon (default, L5 persistent kernel ~10ms), adb (standard ADB), esp32 (ESP32-S3 physical Bluetooth stylus).",
-	}
+	engineProp := enumProp("Execution engine: daemon (default, L5 persistent kernel ~10ms), adb (standard ADB), esp32 (ESP32-S3 physical Bluetooth stylus).", "daemon", "adb", "esp32")
 	return []toolDef{
 		{
 			Name:        "phone_status",
@@ -196,32 +192,32 @@ func ToolDefinitions() []toolDef {
 			Name:        "phone_open_app",
 			Description: "Launch an Android app directly via cached launcher Activity (~70ms). Supports 45+ Chinese/English aliases (e.g., 微信, qq邮箱, 抖音, Soul, 天气) or package name.",
 			InputSchema: objSchema([]string{"app"}, map[string]any{
-				"app":  map[string]any{"type": "string", "description": "App alias, Chinese name, or package name."},
-				"wait": map[string]any{"type": "boolean", "description": "Wait for activity launch completion (default true; set false for ~25ms async launch)."},
+				"app":  strProp("App alias, Chinese name, or package name."),
+				"wait": boolProp("Wait for activity launch completion (default true; set false for ~25ms async launch)."),
 			}),
 		},
 		{
 			Name:        "phone_ui",
 			Description: "Dump visible UI nodes with center pixel coordinates via persistent UiAutomation (zero waitForIdle; works even on 60fps Douyin video pages).",
 			InputSchema: objSchema(nil, map[string]any{
-				"filter":      map[string]any{"type": "string", "description": "Optional case-insensitive substring filter on text/content-desc."},
-				"all_windows": map[string]any{"type": "boolean", "description": "Include system/overlay windows (default false)."},
-				"as_json":     map[string]any{"type": "boolean", "description": "Return structured JSON instead of compact text lines (default false)."},
+				"filter":      strProp("Optional case-insensitive substring filter on text/content-desc."),
+				"all_windows": boolProp("Include system/overlay windows (default false)."),
+				"as_json":     boolProp("Return structured JSON instead of compact text lines (default false)."),
 			}),
 		},
 		{
 			Name:        "phone_find",
 			Description: "Ultra-fast (~10ms) native findAccessibilityNodeInfosByText lookup returning matching UI nodes and center pixel coordinates.",
 			InputSchema: objSchema([]string{"keyword"}, map[string]any{
-				"keyword": map[string]any{"type": "string", "description": "Text or content-desc substring to locate."},
+				"keyword": strProp("Text or content-desc substring to locate."),
 			}),
 		},
 		{
 			Name:        "phone_tap",
 			Description: "Tap at native screen pixel coordinates (x, y).",
 			InputSchema: objSchema([]string{"x", "y"}, map[string]any{
-				"x":      map[string]any{"type": "integer", "description": "X coordinate in native screen pixels."},
-				"y":      map[string]any{"type": "integer", "description": "Y coordinate in native screen pixels."},
+				"x":      intProp("X coordinate in native screen pixels."),
+				"y":      intProp("Y coordinate in native screen pixels."),
 				"engine": engineProp,
 			}),
 		},
@@ -229,9 +225,9 @@ func ToolDefinitions() []toolDef {
 			Name:        "phone_tap_text",
 			Description: "Locate a UI control by keyword (~10ms) and tap its center. Set optional=true to silently skip if not present (e.g. splash ads).",
 			InputSchema: objSchema([]string{"keyword"}, map[string]any{
-				"keyword":  map[string]any{"type": "string", "description": "Keyword to match control text or content-desc."},
-				"index":    map[string]any{"type": "integer", "description": "0-based match index if multiple controls match (default 0)."},
-				"optional": map[string]any{"type": "boolean", "description": "If true, return skipped=true instead of error when not found."},
+				"keyword":  strProp("Keyword to match control text or content-desc."),
+				"index":    intProp("0-based match index if multiple controls match (default 0)."),
+				"optional": boolProp("If true, return skipped=true instead of error when not found."),
 				"engine":   engineProp,
 			}),
 		},
@@ -239,18 +235,18 @@ func ToolDefinitions() []toolDef {
 			Name:        "phone_wait_text",
 			Description: "Poll on-device every 35ms until a UI control matching keyword appears; optionally tap it immediately upon appearance.",
 			InputSchema: objSchema([]string{"keyword"}, map[string]any{
-				"keyword":     map[string]any{"type": "string", "description": "Keyword to wait for."},
-				"timeout_sec": map[string]any{"type": "number", "description": "Maximum wait duration in seconds (default 5.0)."},
-				"tap":         map[string]any{"type": "boolean", "description": "Tap the matched control as soon as it appears (default false)."},
-				"index":       map[string]any{"type": "integer", "description": "0-based match index (default 0)."},
+				"keyword":     strProp("Keyword to wait for."),
+				"timeout_sec": numProp("Maximum wait duration in seconds (default 5.0)."),
+				"tap":         boolProp("Tap the matched control as soon as it appears (default false)."),
+				"index":       intProp("0-based match index (default 0)."),
 			}),
 		},
 		{
 			Name:        "phone_wait_gone",
 			Description: "Poll on-device until a UI control (e.g. loading spinner or splash ad) disappears.",
 			InputSchema: objSchema([]string{"keyword"}, map[string]any{
-				"keyword":     map[string]any{"type": "string", "description": "Keyword to wait to disappear."},
-				"timeout_sec": map[string]any{"type": "number", "description": "Maximum wait duration in seconds (default 5.0)."},
+				"keyword":     strProp("Keyword to wait to disappear."),
+				"timeout_sec": numProp("Maximum wait duration in seconds (default 5.0)."),
 			}),
 		},
 		{
@@ -261,7 +257,7 @@ func ToolDefinitions() []toolDef {
 				"y1":          map[string]any{"type": "integer"},
 				"x2":          map[string]any{"type": "integer"},
 				"y2":          map[string]any{"type": "integer"},
-				"duration_ms": map[string]any{"type": "integer", "description": "Swipe duration in milliseconds (default 180)."},
+				"duration_ms": intProp("Swipe duration in milliseconds (default 180)."),
 				"engine":      engineProp,
 			}),
 		},
@@ -269,7 +265,7 @@ func ToolDefinitions() []toolDef {
 			Name:        "phone_key",
 			Description: "Send a navigation or system key: home, back, enter, wake, recent, vol_up, vol_down, del.",
 			InputSchema: objSchema([]string{"key"}, map[string]any{
-				"key":    map[string]any{"type": "string", "description": "Key name or Android KEYCODE_*."},
+				"key":    strProp("Key name or Android KEYCODE_*."),
 				"engine": engineProp,
 			}),
 		},
@@ -277,23 +273,23 @@ func ToolDefinitions() []toolDef {
 			Name:        "phone_type_text",
 			Description: "Input ASCII or Chinese/Unicode text into the currently focused field via KeyCharacterMap, Accessibility ACTION_SET_TEXT, or clipboard paste.",
 			InputSchema: objSchema([]string{"text"}, map[string]any{
-				"text": map[string]any{"type": "string", "description": "Text to enter."},
+				"text": strProp("Text to enter."),
 			}),
 		},
 		{
 			Name:        "phone_screenshot",
 			Description: "Capture the phone screen via on-device GPU screenshot and return compressed JPEG. Defaults to 1:1 native resolution (max_size=0, quality=68) so tap coordinates match image pixels with zero scaling error.",
 			InputSchema: objSchema(nil, map[string]any{
-				"max_size":  map[string]any{"type": "integer", "description": "Max longest edge in pixels; 0 keeps 1:1 native resolution (default 0)."},
-				"quality":   map[string]any{"type": "integer", "description": "JPEG quality 10-100 (default 68)."},
-				"save_path": map[string]any{"type": "string", "description": "Optional local file path to also save the JPEG."},
+				"max_size":  intProp("Max longest edge in pixels; 0 keeps 1:1 native resolution (default 0)."),
+				"quality":   intProp("JPEG quality 10-100 (default 68)."),
+				"save_path": strProp("Optional local file path to also save the JPEG."),
 			}),
 		},
 		{
 			Name:        "phone_macro",
 			Description: "Execute a semicolon-separated batch macro over one persistent connection (supports open, open-wait, wait, wait-text, wait-tap, wait-gone, tap, tap-text, tap-text-if, swipe, key, home, back, enter, wake, text, ui, find, info, shot). Eliminates multi-turn latency.",
 			InputSchema: objSchema([]string{"script"}, map[string]any{
-				"script": map[string]any{"type": "string", "description": `Semicolon-separated macro, e.g. "open qq邮箱; wait-text 收件箱 3; tap-text-if 跳过; ui".`},
+				"script": strProp(`Semicolon-separated macro, e.g. "open qq邮箱; wait-text 收件箱 3; tap-text-if 跳过; ui".`),
 				"engine": engineProp,
 			}),
 		},
@@ -302,7 +298,7 @@ func ToolDefinitions() []toolDef {
 			Name:        "esp32_omni_status",
 			Description: "Inspect ESP32-S3 Omni board status: 16MB Flash, 8MB PSRAM, Wi-Fi IP/RSSI, I2C devices, OLED, I2S audio, RGB LED, GPIO18 lamp, BLE HID, and button events.",
 			InputSchema: objSchema(nil, map[string]any{
-				"host": map[string]any{"type": "string", "description": "Optional ESP32 IP or hostname (defaults to saved host or esp32-omni.local)."},
+				"host": strProp("Optional ESP32 IP or hostname (defaults to saved host or esp32-omni.local)."),
 			}),
 		},
 		{
@@ -310,17 +306,17 @@ func ToolDefinitions() []toolDef {
 			Description: "Control ESP32-S3 SSD1306 OLED screen: display title + up to 4 lines + optional progress bar, toggle dashboard mode, power, contrast, invert, or height (64/32).",
 			InputSchema: objSchema(nil, map[string]any{
 				"host":      map[string]any{"type": "string"},
-				"emotion":   map[string]any{"type": "string", "description": "Optional animated pixel emoji (happy, thinking, listening, speaking, cool, sad, etc.)."},
-				"title":     map[string]any{"type": "string", "description": "Inverted header bar text."},
-				"l1":        map[string]any{"type": "string", "description": "Line 1 text (ASCII)."},
+				"emotion":   strProp("Optional animated pixel emoji (happy, thinking, listening, speaking, cool, sad, etc.)."),
+				"title":     strProp("Inverted header bar text."),
+				"l1":        strProp("Line 1 text (ASCII)."),
 				"l2":        map[string]any{"type": "string"},
 				"l3":        map[string]any{"type": "string"},
 				"l4":        map[string]any{"type": "string"},
-				"progress":  map[string]any{"type": "integer", "description": "Optional progress bar 0-100."},
-				"dashboard": map[string]any{"type": "boolean", "description": "Switch back to auto status dashboard."},
-				"power":     map[string]any{"type": "boolean", "description": "Turn OLED panel on/off."},
-				"contrast":  map[string]any{"type": "integer", "description": "Panel contrast 0-255."},
-				"height":    map[string]any{"type": "integer", "description": "OLED panel height: 64 or 32."},
+				"progress":  intProp("Optional progress bar 0-100."),
+				"dashboard": boolProp("Switch back to auto status dashboard."),
+				"power":     boolProp("Turn OLED panel on/off."),
+				"contrast":  intProp("Panel contrast 0-255."),
+				"height":    intProp("OLED panel height: 64 or 32."),
 			}),
 		},
 		{
@@ -329,11 +325,11 @@ func ToolDefinitions() []toolDef {
 			InputSchema: objSchema([]string{"mode"}, map[string]any{
 				"host":       map[string]any{"type": "string"},
 				"mode":       map[string]any{"type": "string", "enum": []string{"solid", "breathe", "rainbow", "blink", "vu", "off"}},
-				"r":          map[string]any{"type": "integer", "description": "Red 0-255."},
-				"g":          map[string]any{"type": "integer", "description": "Green 0-255."},
-				"b":          map[string]any{"type": "integer", "description": "Blue 0-255."},
-				"brightness": map[string]any{"type": "integer", "description": "Brightness 0-255."},
-				"speed_ms":   map[string]any{"type": "integer", "description": "Animation cycle period in ms."},
+				"r":          intProp("Red 0-255."),
+				"g":          intProp("Green 0-255."),
+				"b":          intProp("Blue 0-255."),
+				"brightness": intProp("Brightness 0-255."),
+				"speed_ms":   intProp("Animation cycle period in ms."),
 			}),
 		},
 		{
@@ -341,8 +337,8 @@ func ToolDefinitions() []toolDef {
 			Description: "Synthesize Chinese or English speech locally on macOS and stream 16kHz PCM directly to the ESP32-S3 speaker.",
 			InputSchema: objSchema([]string{"text"}, map[string]any{
 				"host":  map[string]any{"type": "string"},
-				"text":  map[string]any{"type": "string", "description": "Chinese or English text to speak through ESP32 speaker."},
-				"voice": map[string]any{"type": "string", "description": "Optional macOS say voice name (e.g. Tingting)."},
+				"text":  strProp("Chinese or English text to speak through ESP32 speaker."),
+				"voice": strProp("Optional macOS say voice name (e.g. Tingting)."),
 			}),
 		},
 		{
@@ -353,9 +349,9 @@ func ToolDefinitions() []toolDef {
 				"preset":  map[string]any{"type": "string", "enum": []string{"boot", "notify", "success", "alert", "error", "click"}},
 				"freq_hz": map[string]any{"type": "integer"},
 				"ms":      map[string]any{"type": "integer"},
-				"volume":  map[string]any{"type": "integer", "description": "Set speaker volume 0-100."},
+				"volume":  intProp("Set speaker volume 0-100."),
 				"mode":    map[string]any{"type": "string", "enum": []string{"simplex", "duplex"}},
-				"mic":     map[string]any{"type": "boolean", "description": "If true, sample live microphone RMS/dB."},
+				"mic":     boolProp("If true, sample live microphone RMS/dB."),
 			}),
 		},
 		{
@@ -363,8 +359,8 @@ func ToolDefinitions() []toolDef {
 			Description: "Record 16kHz 16-bit mono WAV audio using ESP32-S3 INMP441 mic and 8MB OPI PSRAM, saving to local path.",
 			InputSchema: objSchema(nil, map[string]any{
 				"host":     map[string]any{"type": "string"},
-				"seconds":  map[string]any{"type": "number", "description": "Recording duration in seconds (0.5-20, default 3)."},
-				"out_path": map[string]any{"type": "string", "description": "Local WAV output path (default /tmp/esp32-omni-rec.wav)."},
+				"seconds":  numProp("Recording duration in seconds (0.5-20, default 3)."),
+				"out_path": strProp("Local WAV output path (default /tmp/esp32-omni-rec.wav)."),
 			}),
 		},
 		{
@@ -373,7 +369,7 @@ func ToolDefinitions() []toolDef {
 			InputSchema: objSchema([]string{"on"}, map[string]any{
 				"host": map[string]any{"type": "string"},
 				"on":   map[string]any{"type": "boolean"},
-				"duty": map[string]any{"type": "integer", "description": "PWM duty 1-255 when on (default 255)."},
+				"duty": intProp("PWM duty 1-255 when on (default 255)."),
 			}),
 		},
 		{
@@ -888,6 +884,26 @@ func (s *Server) newRunner(engine string) *macro.Runner {
 		Serial:        s.Serial,
 		DefaultEngine: engine,
 	}
+}
+
+func strProp(desc string) map[string]any {
+	return map[string]any{"type": "string", "description": desc}
+}
+
+func intProp(desc string) map[string]any {
+	return map[string]any{"type": "integer", "description": desc}
+}
+
+func numProp(desc string) map[string]any {
+	return map[string]any{"type": "number", "description": desc}
+}
+
+func boolProp(desc string) map[string]any {
+	return map[string]any{"type": "boolean", "description": desc}
+}
+
+func enumProp(desc string, vals ...string) map[string]any {
+	return map[string]any{"type": "string", "enum": vals, "description": desc}
 }
 
 func objSchema(required []string, props map[string]any) map[string]any {

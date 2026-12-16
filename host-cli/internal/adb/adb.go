@@ -1,7 +1,6 @@
 package adb
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -778,9 +777,4 @@ func minDur(a, b time.Duration) time.Duration {
 		return a
 	}
 	return b
-}
-
-// ParseXMLFallback 在极少数需要回退标准 ADB uiautomator 时提供辅助（避免循环引用）。
-func TrimNulls(b []byte) []byte {
-	return bytes.TrimSpace(b)
 }

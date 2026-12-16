@@ -237,7 +237,7 @@ class StandaloneAiEngine {
     }
     ESP_LOGI("AI", "STT(%ums, %uB->%uB): %s", (unsigned)lastSttMs, (unsigned)lastWavInBytes, (unsigned)lastWavSentBytes, text.c_str());
 
-    bool ok = handleTextTurnInner(text, cb, true);
+    bool ok = handleTextTurnInner(text, cb);
     if (cb.setSrPaused) cb.setSrPaused(false); // 音频已推入 Core 0 环形缓冲，立即恢复 MultiNet7 支持播报中喊醒硬打断！
     lastTotalMs = omni_millis() - tAll;
     busy = false;
@@ -250,7 +250,7 @@ class StandaloneAiEngine {
     busy = true;
     lastSttMs = lastLlmMs = lastTtsMs = lastTotalMs = 0;
     if (cb.setSrPaused) cb.setSrPaused(true);
-    bool ok = handleTextTurnInner(rawText, cb, false);
+    bool ok = handleTextTurnInner(rawText, cb);
     if (cb.setSrPaused) cb.setSrPaused(false);
     lastTotalMs = omni_millis() - tAll;
     busy = false;
@@ -291,7 +291,7 @@ class StandaloneAiEngine {
     return (end == std::string::npos) ? url.substr(start) : url.substr(start, end - start);
   }
 
-  bool handleTextTurnInner(const std::string& rawText, const LocalSkillCallbacks& cb, bool /*fromWav*/) {
+  bool handleTextTurnInner(const std::string& rawText, const LocalSkillCallbacks& cb) {
     lastHeard = rawText;
     lastError.clear();
     std::string text = trim(rawText);
@@ -1188,29 +1188,40 @@ class StandaloneAiEngine {
     esp_http_client_set_header(cli, "Authorization", auth.c_str());
 
     bool ok = false;
-    if (esp_http_client_open(cli, strlen(bodyStr)) == ESP_OK) {
-      esp_http_client_write(cli, bodyStr, strlen(bodyStr));
-      esp_http_client_fetch_headers(cli);
-      int st = esp_http_client_get_status_code(cli);
-      if (st == 200) {
-        uint32_t gen = cb.beginAudioStream();
-        uint8_t buf[2048];
-        bool firstChunk = true;
-        int r = 0;
-        while ((r = esp_http_client_read(cli, (char*)buf, sizeof(buf))) > 0) {
-          if (cb.isStreamAlive && !cb.isStreamAlive(gen)) break;
-          const uint8_t* ptr = buf;
-          size_t len = (size_t)r;
-          if (firstChunk) {
-            firstChunk = false;
-            if (len > 44 && memcmp(buf, "RIFF", 4) == 0) { ptr += 44; len -= 44; }
-          }
-          if (len > 0) cb.pushAudioStream(ptr, len, gen);
-        }
-        ok = true;
+    size_t bodyLen = strlen(bodyStr);
+    if (esp_http_client_open(cli, (int)bodyLen) == ESP_OK) {
+      size_t sent = 0;
+      bool writeOk = true;
+      while (sent < bodyLen) {
+        int w = esp_http_client_write(cli, bodyStr + sent, std::min<size_t>(4096, bodyLen - sent));
+        if (w <= 0) { writeOk = false; break; }
+        sent += (size_t)w;
+      }
+      if (!writeOk) {
+        lastError = "TTS 请求体发送失败";
       } else {
-        lastError = "TTS HTTP " + std::to_string(st);
-        ESP_LOGW("AI", "TTS failed HTTP %d", st);
+        esp_http_client_fetch_headers(cli);
+        int st = esp_http_client_get_status_code(cli);
+        if (st == 200) {
+          uint32_t gen = cb.beginAudioStream();
+          uint8_t buf[2048];
+          bool firstChunk = true;
+          int r = 0;
+          while ((r = esp_http_client_read(cli, (char*)buf, sizeof(buf))) > 0) {
+            if (cb.isStreamAlive && !cb.isStreamAlive(gen)) break;
+            const uint8_t* ptr = buf;
+            size_t len = (size_t)r;
+            if (firstChunk) {
+              firstChunk = false;
+              if (len > 44 && memcmp(buf, "RIFF", 4) == 0) { ptr += 44; len -= 44; }
+            }
+            if (len > 0) cb.pushAudioStream(ptr, len, gen);
+          }
+          ok = true;
+        } else {
+          lastError = "TTS HTTP " + std::to_string(st);
+          ESP_LOGW("AI", "TTS failed HTTP %d", st);
+        }
       }
     }
     free(bodyStr);

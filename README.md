@@ -26,10 +26,20 @@ ESP32 项目开发/
 ├── tests/
 │   ├── regression.py         # 11 项全量真机回归测试（含 CLI、双引擎、宏、抖音与 MCP 联调）
 │   └── benchmark.py          # v1 vs v2-L5 同机全链路对比压测脚本
+├── esp32-omni-idf/           # ESP32-S3「小胖」独立语音助手固件（ESP-IDF v5.5，v2.2.0-idf）
+│   ├── main/                 # 音频 SR / 独立 AI / 离线 TTS / OLED / BLE HID / Wi-Fi / HTTP 全栈
+│   ├── partitions.csv        # model 4MB + voice_data 3MB + 双 OTA 槽 3.5MB×2
+│   └── build.sh              # 编译 / 串口全量刷写 / 无线 OTA
+├── esp32-omni/               # ESP32-S3 全硬件工作台固件（Arduino，v1.2.0-omni）
+│   ├── esp32_omni/           # 主固件 + 音频引擎 / OLED 中文 / RGB / 按键 / BLE HID / 配网
+│   └── tools/gen_zh12_font.py# 3,811 字 12x12 中文字库生成器（输出到 shared/）
+├── shared/                   # 双固件共享头文件（字库 / 5x7 ASCII / 表情 / 硬件引脚）
+├── voice-daemon/             # Mac 桌面语音守护进程（mlx-whisper 离线转写 + 意图路由 + LLM 兜底）
+├── models/                   # 本地离线语音模型（whisper-small-mlx，仅本地保留）
 ├── dist/                     # 编译产物（phone-turbo + phone-turbo-server.dex）
 ├── android/                  # Manina AI 安卓端 APK（手机脱机独立模式）
 ├── backups/                  # ESP32-S3 原板 16MB 完整出厂备份（只读严禁修改）
-├── firmware/                 # ESP32-S3 固件与清单
+├── firmware/                 # ESP32-S3 原厂固件与清单
 └── screenshots/              # 历史验收截图归档
 ```
 
@@ -97,7 +107,7 @@ make bench
 phone-turbo mcp
 ```
 
-### MCP Server 工具清单（共 15 个，常驻复用 L5 长连接）
+### MCP Server 工具清单（共 23 个：15 个手机操控 + 8 个 ESP32-Omni 硬件，常驻复用 L5 长连接）
 
 | 工具名 | 说明 |
 |---|---|
@@ -107,8 +117,31 @@ phone-turbo mcp
 | `phone_wait_text` / `phone_wait_gone` | 手机本地 35 ms 高频轮询等待控件出现/消失（告别固定 `sleep`） |
 | `phone_screenshot` | 手机 GPU 直截，默认原生 1:1 分辨率 JPEG 68%（~100 KB，零坐标偏移） |
 | `phone_macro` | 单次工具调用沿同一长连接连发多步宏，消除多轮大模型往返 |
+| `esp32_omni_status` | 读取 Flash/PSRAM/Wi-Fi/I2C/OLED/音频/RGB 灯/台灯/BLE HID/按键事件全量状态 |
+| `esp32_omni_oled` | 控制 SSD1306 中文屏：标题/4 行文字/进度条/表情/仪表盘/开关/对比度/高度 |
+| `esp32_omni_led` | 控制 WS2812 RGB 灯：solid / breathe / rainbow / blink / vu / off |
+| `esp32_omni_speak` | Mac 本地 `say` 合成 16 kHz PCM 流式推送到 ESP32 喇叭播报 |
+| `esp32_omni_audio` | 预设旋律/单音、音量、I2S 模式切换与麦克风实时 dB 采样 |
+| `esp32_omni_record` | 用 INMP441 + 8 MB PSRAM 录制 16 kHz WAV 并保存到本地 |
+| `esp32_omni_lamp` | 控制 GPIO18 外接灯/继电器开关与 PWM 亮度 |
+| `esp32_omni_selftest` | 一键全硬件自检（I2C 扫表/OLED/RGB/喇叭/麦克风/台灯） |
 
-## 5. 安全与硬件边界
+## 5. 小胖 ESP32-Omni-IDF 独立语音助手（v2.2.0-idf）与语音守护进程
+
+同一块 ESP32-S3-N16R8（16MB Flash + 8MB OPI PSRAM）上另有两套固件：
+
+- **`esp32-omni-idf/`（小胖，ESP-IDF v5.5，v2.2.0-idf）**：全栈独立语音助手。
+  - 片上离线唤醒：MultiNet7 中文自定义唤醒「小胖 / 你好小胖」+ 13 条 0 ms 离线直达指令（开灯/关灯/报时/天气/彩虹灯/声控灯/呼吸灯/关彩灯/音量/静音/自检）；
+  - 纯片上独立对话：OpenCode / 硅基流动 / OpenAI 兼容 STT → SSE 流式 LLM → 片上 `esp_tts` 离线中文播报（或云端 CosyVoice TTS），HTTPS Keep-Alive 复用 + 唤醒瞬间 TLS 预热 + WAV 8 kHz 裁剪压缩；
+  - 音频/显示：ESP-SR AFE（VADNet1）单 I2S RX 采集、Core0 256 KB 环形流式播报（≤20 ms 硬打断）、8 MB PSRAM 录音；SSD1306 128x32 中文（3,811 字）+ 23 种动态 Emoji + 仪表盘 + 防烧屏休眠；
+  - 官方 `esp_hid` + NimBLE 复合 BLE HID：Digitizer Pen 绝对坐标触控 + 标准键盘 + Consumer 媒体键，支持纯蓝牙脱机语音控手机（刷抖音/回桌面/切歌等）；
+  - 5 组 Wi-Fi 记忆自动切换 + SoftAP Captive Portal 控制台（`192.168.4.1`）+ 双 4 MB 槽无线 OTA + 全套 `/api/*` REST（兼容 `phone-turbo omni` 与 MCP 工具）。
+  - 刷写：`esp32-omni-idf/build.sh`（仅编译）、`./build.sh flash /dev/cu.xxx`（全量含 model/voice_data 分区）、`./build.sh ota <设备IP>`（无线 OTA）。
+- **`esp32-omni/`（Arduino，v1.2.0-omni）**：全硬件工作台固件（OLED 中文/Emoji、异步流式音频、PTT、音频环回、配网、OTA、BLE HID、GPIO/ADC）。
+- **`voice-daemon/`（Mac 桌面语音守护进程）**：常驻加载 `models/whisper-small-mlx`（mlx-whisper）离线转写中文，按 ESP32 按键/唤醒事件触发 → `skills.py` 意图路由（手机操控 / 灯与音量 / 报时天气 / 抖音 / 安全红线拦截）→ 未命中转 OpenAI 兼容多轮 LLM 兜底 → 分段推回 ESP32 播报（可随时打断）。
+  - 启动：`voice-daemon/start.sh`；单测：`python3 voice-daemon/test_skills.py`（或 `make test-voice`）。
+
+## 6. 安全与硬件边界
 
 - `backups/esp32s3-n16r8-orig-backup-20261214.bin` 为原板 16MB 完整备份，严禁覆盖或删除；
 - ESP32-S3 双 USB-C 口严禁同时接入双电源；

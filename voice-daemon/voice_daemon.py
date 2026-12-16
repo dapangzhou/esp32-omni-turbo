@@ -429,7 +429,7 @@ class LocalVoiceDaemon:
                 time.sleep(1.2)
                 continue
 
-            time.sleep(0.08)
+            time.sleep(0.05)
 
         self.router.stop_douyin()
         print("[STOP] 桌面语音交互守护进程已优雅退出。", flush=True)

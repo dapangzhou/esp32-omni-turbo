@@ -122,6 +122,52 @@ class TestVoiceSkills(unittest.TestCase):
             self.assertEqual(r.intent, "safety_blocked", f"should block: {risky}")
             self.assertEqual(len(self.fake_llm.asked), 0)
 
+    def test_omni_http_keepalive_reuse(self) -> None:
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        hits: list[str] = []
+        conn_count = 0
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def setup(self) -> None:
+                nonlocal conn_count
+                conn_count += 1
+                super().setup()
+
+            def do_GET(self) -> None:
+                hits.append(self.path)
+                body = b'{"ok":true}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args) -> None:
+                pass
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            router = VoiceSkillRouter(
+                omni_host=f"127.0.0.1:{srv.server_address[1]}",
+                dry_run=False,
+                llm_client=self.fake_llm,
+            )
+            rc1, body1, _ = router._omni("lamp", "on", "--duty", "220")
+            rc2, body2, _ = router._omni("lamp", "off")
+            self.assertEqual((rc1, rc2), (0, 0))
+            self.assertIn('"ok":true', body1)
+            self.assertIn('"ok":true', body2)
+            self.assertEqual(hits, ["/api/lamp?on=1&duty=220", "/api/lamp?on=0"])
+            self.assertEqual(conn_count, 1, "两次控制请求应复用同一条 Keep-Alive 连接")
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

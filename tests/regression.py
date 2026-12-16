@@ -70,8 +70,6 @@ def main() -> int:
 
     # 1. Go 单元测试
     def test_go_units() -> str:
-        rc, out, err, _ = r.run_cmd(["go", "test", "-count=1", "./..."], timeout=30.0)
-        # 在 host-cli 目录运行
         p = subprocess.run(["go", "test", "-count=1", "./..."], cwd=ROOT / "host-cli", capture_output=True, text=True, timeout=30.0)
         if p.returncode != 0:
             raise AssertionError(p.stdout + p.stderr)
@@ -301,7 +299,7 @@ def main() -> int:
                 raise AssertionError("MCP screenshot 返回的并非有效 JPEG")
 
             return (
-                f"15 tools | phone_info={ms_info}ms | macro(4steps)={ms_macro}ms | "
+                f"23 tools | phone_info={ms_info}ms | macro(4steps)={ms_macro}ms | "
                 f"shot(1:1 {len(raw_jpg)/1024:.1f}KB)={ms_shot}ms"
             )
         finally:

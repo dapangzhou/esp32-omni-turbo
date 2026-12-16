@@ -1,4 +1,4 @@
-.PHONY: all dex cli test regress install bench clean
+.PHONY: all dex cli test test-voice regress install bench clean
 
 ROOT_DIR := $(CURDIR)
 DEX_DIST := $(ROOT_DIR)/dist/phone-turbo-server.dex
@@ -19,6 +19,9 @@ cli: dex
 
 test: dex
 	@cd "$(ROOT_DIR)/host-cli" && go test -count=1 -v ./...
+
+test-voice:
+	@python3 "$(ROOT_DIR)/voice-daemon/test_skills.py"
 
 regress: install
 	@python3 "$(ROOT_DIR)/tests/regression.py"

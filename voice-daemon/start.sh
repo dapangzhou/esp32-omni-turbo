@@ -8,12 +8,12 @@
 set -euo pipefail
 
 DIR="$(cd "$(dirname "$0")" && pwd)"
-MLX_PY="/Users/zhouzhongwei/.local/share/uv/tools/mlx-whisper/bin/python"
+MLX_PY="$HOME/.local/share/uv/tools/mlx-whisper/bin/python"
 if [ ! -x "$MLX_PY" ]; then
     MLX_PY="$(head -n 1 "$(command -v mlx_whisper)" | sed 's/^#!//')"
 fi
 
-export PATH="/Users/zhouzhongwei/.local/bin:/Users/zhouzhongwei/Library/Android/sdk/platform-tools:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+export PATH="$HOME/.local/bin:$HOME/Library/Android/sdk/platform-tools:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 export HF_HUB_OFFLINE=1
 if [ -f "$HOME/.config/phone-turbo/xiaopang.env" ]; then
     # shellcheck disable=SC1091
