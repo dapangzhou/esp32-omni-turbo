@@ -28,3 +28,15 @@ func TestSplitStepsAndTokens(t *testing.T) {
 		t.Fatalf("splitShellTokens mismatch: got=%#v want=%#v", toks, wantToks)
 	}
 }
+
+func TestValidateCoords(t *testing.T) {
+	r := &Runner{screenW: 1216, screenH: 2640}
+	if err := r.validateCoords(1215, 2639); err != nil {
+		t.Fatalf("in-bounds coordinate rejected: %v", err)
+	}
+	for _, c := range [][2]int{{-1, 10}, {1216, 10}, {10, 2640}} {
+		if err := r.validateCoords(c[0], c[1]); err == nil {
+			t.Fatalf("out-of-bounds (%d,%d) should be rejected", c[0], c[1])
+		}
+	}
+}

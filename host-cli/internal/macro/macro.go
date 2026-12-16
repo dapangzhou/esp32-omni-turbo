@@ -302,9 +302,22 @@ func (r *Runner) screenDims() (int, int) {
 	return 10000, 10000
 }
 
+func (r *Runner) validateCoords(x, y int) error {
+	w, h := r.screenDims()
+	if w > 0 && h > 0 && (x < 0 || y < 0 || x >= w || y >= h) {
+		return fmt.Errorf("坐标越界: (%d,%d) 超出屏幕 %dx%d", x, y, w, h)
+	}
+	return nil
+}
+
 func (r *Runner) doTap(x, y, holdMs int, eng string) (map[string]any, error) {
 	if holdMs <= 0 {
 		holdMs = 8
+	}
+	if eng != "daemon" {
+		if err := r.validateCoords(x, y); err != nil {
+			return nil, err
+		}
 	}
 	t0 := time.Now()
 	switch eng {
@@ -372,6 +385,14 @@ func (r *Runner) doTapText(kw string, idx int, optional bool, eng string) (map[s
 }
 
 func (r *Runner) doSwipe(x1, y1, x2, y2, dur int, eng string) (map[string]any, error) {
+	if eng != "daemon" {
+		if err := r.validateCoords(x1, y1); err != nil {
+			return nil, err
+		}
+		if err := r.validateCoords(x2, y2); err != nil {
+			return nil, err
+		}
+	}
 	t0 := time.Now()
 	switch eng {
 	case "esp32":

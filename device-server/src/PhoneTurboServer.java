@@ -201,6 +201,14 @@ public class PhoneTurboServer {
         } catch (Throwable ignore) {}
     }
 
+    private void ensureDisplaySizeFresh() {
+        long nowMs = SystemClock.uptimeMillis();
+        if (cachedWidth <= 0 || cachedHeight <= 0 || nowMs - lastDisplayRefreshMs > 5000L) {
+            refreshDisplaySize();
+            lastDisplayRefreshMs = nowMs;
+        }
+    }
+
     private boolean isScreenInteractive() {
         if (powerManager != null && isInteractiveMethod != null) {
             try {
@@ -288,6 +296,11 @@ public class PhoneTurboServer {
                 float x = Float.parseFloat(parts[1]);
                 float y = Float.parseFloat(parts[2]);
                 int holdMs = parts.length > 3 ? parseInt(parts[3], 8) : 8;
+                ensureDisplaySizeFresh();
+                if (x < 0 || y < 0 || x >= cachedWidth || y >= cachedHeight) {
+                    return "{\"ok\":false,\"error\":" + jsonStr("坐标越界: (" + Math.round(x) + "," + Math.round(y)
+                            + ") 超出屏幕 " + cachedWidth + "x" + cachedHeight) + "}";
+                }
                 injectTap(x, y, holdMs);
                 return "{\"ok\":true,\"engine\":\"daemon\",\"x\":" + Math.round(x)
                         + ",\"y\":" + Math.round(y)
@@ -301,6 +314,11 @@ public class PhoneTurboServer {
                 float y2 = Float.parseFloat(parts[4]);
                 int durMs = parts.length > 5 ? parseInt(parts[5], 180) : 180;
                 boolean natural = parts.length <= 6 || !"0".equals(parts[6]);
+                ensureDisplaySizeFresh();
+                if (x1 < 0 || y1 < 0 || x1 >= cachedWidth || y1 >= cachedHeight
+                        || x2 < 0 || y2 < 0 || x2 >= cachedWidth || y2 >= cachedHeight) {
+                    return "{\"ok\":false,\"error\":" + jsonStr("滑动坐标越界，屏幕 " + cachedWidth + "x" + cachedHeight) + "}";
+                }
                 injectSwipe(x1, y1, x2, y2, durMs, natural);
                 return "{\"ok\":true,\"engine\":\"daemon\",\"elapsed_ms\":" + elapsedMs(t0) + "}";
             }
@@ -443,12 +461,12 @@ public class PhoneTurboServer {
         injectEvent(down, INJECT_MODE_ASYNC);
         down.recycle();
 
-        // 120Hz 流畅插值（每 8ms 一帧），可选 ease-out 拟人缓动曲线
+        // 120Hz 流畅插值（每 8ms 一帧），可选 smoothstep 拟人缓动（起手/收尾减速，避免短时快滑峰值速度过高）
         int steps = Math.max(4, Math.min(48, durMs / 8));
         long start = SystemClock.uptimeMillis();
         for (int i = 1; i <= steps; i++) {
             float rawT = (float) i / steps;
-            float t = natural ? (1.0f - (1.0f - rawT) * (1.0f - rawT) * (1.0f - rawT)) : rawT;
+            float t = natural ? (rawT * rawT * (3.0f - 2.0f * rawT)) : rawT;
             float cx = x1 + (x2 - x1) * t;
             float cy = y1 + (y2 - y1) * t;
             long targetTime = start + (long) (durMs * rawT);

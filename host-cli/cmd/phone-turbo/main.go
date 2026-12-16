@@ -735,6 +735,8 @@ func cmdDouyin(adbCli *adb.Client, devCli *device.Client, serial string, rest []
 			}
 		case "--json":
 			opt.JSONSummary = true
+		case "--no-verify":
+			opt.NoVerify = true
 		}
 	}
 	_, err := douyin.Run(adbCli, devCli, opt)
