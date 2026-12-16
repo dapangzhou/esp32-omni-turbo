@@ -36,6 +36,7 @@ class TestFastOverrides(unittest.TestCase):
             self.assertEqual(ov["shimen_renwu2_dianji"]["pre_delay"], 200)
             self.assertEqual(ov["师门任务单次点击-坐标-15秒10次"]["attach"], {"mode": "duration", "sec": 2.0})
             self.assertEqual(ov["shimen_renwu"]["next"], ["shimen_renwu_new"])
+            self.assertFalse(ov["师门完成-九转天阶遮挡"]["enabled"])
 
     def test_real_resource_accepts_overrides(self) -> None:
         repo = mhxy_repo_dir()

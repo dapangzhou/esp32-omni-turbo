@@ -34,4 +34,5 @@ def build_fast_overrides(
         "mode": "duration",
         "sec": coordinate_sec,
     }
+    overrides.setdefault("师门完成-九转天阶遮挡", {})["enabled"] = False
     return overrides

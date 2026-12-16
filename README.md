@@ -144,7 +144,7 @@ phone-turbo mcp
   - `make mhxy-setup` / `make mhxy-test`
   - `make mhxy-run TASK=shimen_renwu`（任务名或中文名均可，`list` 查看全部）
   - `make mhxy-serve`（默认仅监听 `127.0.0.1`；手机 / ESP32 需局域网访问时用 `make mhxy-serve MHXY_HOST=0.0.0.0`，或 `python -m tools.mhxy.runner serve --host 0.0.0.0 --port 19850`）后在手机端或 voice-daemon 调用 `http://<MacIP>:19850/start?task=shimen_renwu`、`/stop`、`/status`、`/tasks`。控制服务无鉴权，仅在可信局域网使用。
-  - 性能：控制服务常驻复用一个 MaaFramework 会话（模型/资源只加载一次，启动后后台预热），L5 客户端复用单条 TCP 长连接，任务/停止轮询间隔 10ms。
+  - 性能：控制服务常驻复用一个 MaaFramework 会话（模型/资源只加载一次，启动后后台预热），L5 客户端复用单条 TCP 长连接，任务/停止轮询间隔 10ms；`tuning.py` 把管线 pre/post_delay 压到 200ms、坐标稳定等待 15s→2s 并切到新版 `shimen_renwu_new` 流水线；`AutoAssistant` 旁路复用最近一帧缓存截图自动点战斗攻击/召唤灵技能/跳过剧情确认；`AgentBridge` 自动拉起 AgentServer（并压缩师门点击后的 7s 等待）。
   - voice-daemon：说“开始师门任务 / 开始抓鬼 / 任务进度 / 停止任务”；ESP32 小胖：`curl "http://<ESP32>:80/api/mhxy?base=http://<MacIP>:19850"` 后用同一语音指令触发。
 - 风险：自动化可能违反游戏用户协议，存在封号风险；仅用于自己的账号学习测试，禁止多开工作室/交易牟利；不要触碰锁屏、支付与安全保护。
 
