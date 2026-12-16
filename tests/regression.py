@@ -269,8 +269,8 @@ def main() -> int:
 
             r_list, _ = rpc({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
             tools = r_list["result"]["tools"]
-            if len(tools) != 23:
-                raise AssertionError(f"期望 23 个 MCP 工具(15手机+8ESP32)，实际 {len(tools)}")
+            if len(tools) != 33:
+                raise AssertionError(f"期望 33 个 MCP 工具(25手机+8ESP32)，实际 {len(tools)}")
 
             r_info, ms_info = rpc({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "phone_info", "arguments": {}}})
             if r_info["result"].get("isError"):
@@ -299,7 +299,7 @@ def main() -> int:
                 raise AssertionError("MCP screenshot 返回的并非有效 JPEG")
 
             return (
-                f"23 tools | phone_info={ms_info}ms | macro(4steps)={ms_macro}ms | "
+                f"33 tools | phone_info={ms_info}ms | macro(4steps)={ms_macro}ms | "
                 f"shot(1:1 {len(raw_jpg)/1024:.1f}KB)={ms_shot}ms"
             )
         finally:

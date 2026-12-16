@@ -296,14 +296,19 @@ public class PhoneTurboServer {
                 float x = Float.parseFloat(parts[1]);
                 float y = Float.parseFloat(parts[2]);
                 int holdMs = parts.length > 3 ? parseInt(parts[3], 8) : 8;
+                int count = parts.length > 4 ? Math.max(1, Math.min(5, parseInt(parts[4], 1))) : 1;
                 ensureDisplaySizeFresh();
                 if (x < 0 || y < 0 || x >= cachedWidth || y >= cachedHeight) {
                     return "{\"ok\":false,\"error\":" + jsonStr("坐标越界: (" + Math.round(x) + "," + Math.round(y)
                             + ") 超出屏幕 " + cachedWidth + "x" + cachedHeight) + "}";
                 }
-                injectTap(x, y, holdMs);
+                for (int i = 0; i < count; i++) {
+                    injectTap(x, y, holdMs);
+                    if (i + 1 < count) SystemClock.sleep(80);
+                }
                 return "{\"ok\":true,\"engine\":\"daemon\",\"x\":" + Math.round(x)
                         + ",\"y\":" + Math.round(y)
+                        + ",\"count\":" + count
                         + ",\"elapsed_ms\":" + elapsedMs(t0) + "}";
             }
 

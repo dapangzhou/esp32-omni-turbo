@@ -13,6 +13,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -383,6 +384,86 @@ func (c *Client) TapHold(x, y, holdMs int) (map[string]any, error) {
 	return c.CallJSON(fmt.Sprintf("TAP\t%d\t%d\t%d", x, y, holdMs), timeout)
 }
 
+// TapMulti 在同一位置连击 count 次（count=2 即双击），每次按下 holdMs，连击间隔由内核固定 80ms。
+func (c *Client) TapMulti(x, y, holdMs, count int) (map[string]any, error) {
+	if holdMs < 8 {
+		holdMs = 8
+	}
+	if count < 1 {
+		count = 1
+	}
+	if count > 5 {
+		count = 5
+	}
+	timeout := time.Duration(holdMs*count+80*(count-1))*time.Millisecond + 4*time.Second
+	return c.CallJSON(fmt.Sprintf("TAP\t%d\t%d\t%d\t%d", x, y, holdMs, count), timeout)
+}
+
+func uiLabelsSignature(resp *NodesResp) string {
+	if resp == nil {
+		return ""
+	}
+	labs := make([]string, 0, len(resp.Nodes))
+	for _, n := range resp.Nodes {
+		l := strings.TrimSpace(n.Label)
+		if l == "" {
+			continue
+		}
+		pureNum := true
+		for _, r := range l {
+			if r < '0' || r > '9' {
+				pureNum = false
+				break
+			}
+		}
+		if pureNum {
+			continue
+		}
+		labs = append(labs, l)
+	}
+	sort.Strings(labs)
+	return strings.Join(labs, "\x1f")
+}
+
+// WaitStable 轮询可见控件树直到界面签名连续 quietMs 保持不变（最多等待 timeoutMs）。
+func (c *Client) WaitStable(timeoutMs, quietMs int) (int64, bool, error) {
+	if timeoutMs <= 0 {
+		timeoutMs = 3000
+	}
+	if quietMs <= 0 {
+		quietMs = 350
+	}
+	t0 := time.Now()
+	deadline := t0.Add(time.Duration(timeoutMs) * time.Millisecond)
+	var lastSig string
+	var stableSince time.Time
+	initialized := false
+	for {
+		resp, err := c.UI(false, false)
+		if err != nil {
+			return time.Since(t0).Milliseconds(), false, err
+		}
+		sig := uiLabelsSignature(resp)
+		now := time.Now()
+		if initialized && sig == lastSig {
+			if stableSince.IsZero() {
+				stableSince = now
+			}
+			if now.Sub(stableSince) >= time.Duration(quietMs)*time.Millisecond {
+				return time.Since(t0).Milliseconds(), true, nil
+			}
+		} else {
+			initialized = true
+			lastSig = sig
+			stableSince = now
+		}
+		if !now.Before(deadline) {
+			return time.Since(t0).Milliseconds(), false, nil
+		}
+		time.Sleep(120 * time.Millisecond)
+	}
+}
+
 func (c *Client) Swipe(x1, y1, x2, y2, durMs int, natural bool) (map[string]any, error) {
 	nat := 1
 	if !natural {
@@ -441,6 +522,33 @@ func (c *Client) Find(keyword string) (*NodesResp, error) {
 		return nil, errors.New(resp.Error)
 	}
 	return &resp, nil
+}
+
+// FindByRes 按 Android resource-id（完整 pkg:id/name 或短名 name）在可见控件树中查找节点。
+func (c *Client) FindByRes(resID string) (*NodesResp, error) {
+	resp, err := c.UI(false, false)
+	if err != nil {
+		return nil, err
+	}
+	target := strings.ToLower(strings.TrimSpace(resID))
+	if i := strings.LastIndex(target, "/"); i >= 0 {
+		target = target[i+1:]
+	}
+	matches := make([]Node, 0)
+	if target != "" {
+		for _, n := range resp.Nodes {
+			if n.Res == "" {
+				continue
+			}
+			r := strings.ToLower(n.Res)
+			if r == target || strings.HasSuffix(r, "/"+target) || strings.Contains(r, target) {
+				matches = append(matches, n)
+			}
+		}
+	}
+	resp.Nodes = matches
+	resp.Count = len(matches)
+	return resp, nil
 }
 
 func (c *Client) TapText(keyword string, index int, optional bool) (map[string]any, error) {

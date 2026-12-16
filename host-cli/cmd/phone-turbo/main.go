@@ -83,6 +83,32 @@ func run(args []string) int {
 		err = cmdTap(adbCli, devCli, espCli, opts, rest)
 	case "tap-text":
 		err = cmdTapText(adbCli, devCli, espCli, opts, rest)
+	case "tap-id":
+		err = cmdTapID(adbCli, devCli, espCli, opts, rest)
+	case "scroll-to":
+		err = cmdScrollTo(adbCli, devCli, espCli, opts, rest)
+	case "swipe-dir":
+		err = cmdSwipeDir(adbCli, devCli, espCli, opts, rest)
+	case "url", "open-url":
+		err = cmdOpenURL(adbCli, opts, rest)
+	case "logcat":
+		err = cmdLogcat(adbCli, opts, rest)
+	case "wait-stable":
+		err = cmdWaitStable(devCli, rest)
+	case "dismiss":
+		err = cmdDismiss(adbCli, devCli, espCli, opts, rest)
+	case "shell":
+		err = cmdShell(adbCli, opts, rest)
+	case "app-stop":
+		err = cmdAppAction(adbCli, opts, "stop", rest)
+	case "app-clear":
+		err = cmdAppAction(adbCli, opts, "clear", rest)
+	case "app-uninstall":
+		err = cmdAppAction(adbCli, opts, "uninstall", rest)
+	case "app-install":
+		err = cmdAppInstall(adbCli, opts, rest)
+	case "record-screen":
+		err = cmdRecordScreen(adbCli, opts, rest)
 	case "wait-text":
 		err = cmdWaitText(devCli, rest)
 	case "wait-gone":
@@ -441,6 +467,7 @@ func cmdFind(devCli *device.Client, rest []string) error {
 
 func cmdTap(adbCli *adb.Client, devCli *device.Client, espCli *esp32.Client, opts globalOpts, rest []string) error {
 	hold := 8
+	count := 1
 	var pos []string
 	for i := 0; i < len(rest); i++ {
 		if rest[i] == "--hold" && i+1 < len(rest) {
@@ -448,10 +475,15 @@ func cmdTap(adbCli *adb.Client, devCli *device.Client, espCli *esp32.Client, opt
 			i++
 			continue
 		}
+		if rest[i] == "--count" && i+1 < len(rest) {
+			count, _ = strconv.Atoi(rest[i+1])
+			i++
+			continue
+		}
 		pos = append(pos, rest[i])
 	}
 	if len(pos) < 2 {
-		return errors.New("用法: phone-turbo tap <x> <y> [--hold ms]")
+		return errors.New("用法: phone-turbo tap <x> <y> [--hold ms] [--count 2]")
 	}
 	x, err1 := strconv.Atoi(pos[0])
 	y, err2 := strconv.Atoi(pos[1])
@@ -461,8 +493,138 @@ func cmdTap(adbCli *adb.Client, devCli *device.Client, espCli *esp32.Client, opt
 	if hold <= 0 {
 		hold = 8
 	}
+	if count <= 0 {
+		count = 1
+	}
 	r := &macro.Runner{ADB: adbCli, Dev: devCli, ESP: espCli, Serial: opts.Serial, DefaultEngine: opts.Engine}
-	steps, err := r.Run(fmt.Sprintf("tap %d %d %d", x, y, hold))
+	steps, err := r.Run(fmt.Sprintf("tap %d %d %d %d", x, y, hold, count))
+	if err != nil {
+		return err
+	}
+	printJSON(steps[0])
+	return nil
+}
+
+func cmdShell(adbCli *adb.Client, opts globalOpts, rest []string) error {
+	cmd := strings.TrimSpace(strings.Join(rest, " "))
+	if cmd == "" {
+		return errors.New("用法: phone-turbo shell <设备 shell 命令>")
+	}
+	serial, err := adbCli.PickSerial(opts.Serial)
+	if err != nil {
+		return err
+	}
+	t0 := time.Now()
+	out, err := adbCli.Shell(serial, cmd, 15*time.Second)
+	if err != nil {
+		return err
+	}
+	if len(out) > 64*1024 {
+		out = out[:64*1024] + "\n...[truncated]"
+	}
+	printJSON(map[string]any{"ok": true, "elapsed_ms": time.Since(t0).Milliseconds(), "output": out})
+	return nil
+}
+
+func cmdAppAction(adbCli *adb.Client, opts globalOpts, action string, rest []string) error {
+	if len(rest) == 0 {
+		return fmt.Errorf("用法: phone-turbo app-%s <包名>", action)
+	}
+	serial, err := adbCli.PickSerial(opts.Serial)
+	if err != nil {
+		return err
+	}
+	out, err := adbCli.ManageApp(serial, action, rest[0], 15*time.Second)
+	if err != nil {
+		return err
+	}
+	printJSON(map[string]any{"ok": true, "action": action, "package": rest[0], "out": out})
+	return nil
+}
+
+func cmdAppInstall(adbCli *adb.Client, opts globalOpts, rest []string) error {
+	if len(rest) == 0 {
+		return errors.New("用法: phone-turbo app-install <本地 APK 路径>")
+	}
+	serial, err := adbCli.PickSerial(opts.Serial)
+	if err != nil {
+		return err
+	}
+	out, err := adbCli.InstallAPK(serial, rest[0], 60*time.Second)
+	if err != nil {
+		return err
+	}
+	printJSON(map[string]any{"ok": true, "action": "install", "apk": rest[0], "out": out})
+	return nil
+}
+
+func cmdRecordScreen(adbCli *adb.Client, opts globalOpts, rest []string) error {
+	seconds := 5
+	bitRate := 4000000
+	outPath := "/tmp/phone-screen.mp4"
+	for i := 0; i < len(rest); i++ {
+		switch rest[i] {
+		case "--seconds":
+			if i+1 < len(rest) {
+				seconds, _ = strconv.Atoi(rest[i+1])
+				i++
+			}
+		case "--bit-rate":
+			if i+1 < len(rest) {
+				bitRate, _ = strconv.Atoi(rest[i+1])
+				i++
+			}
+		case "--out":
+			if i+1 < len(rest) {
+				outPath = rest[i+1]
+				i++
+			}
+		}
+	}
+	serial, err := adbCli.PickSerial(opts.Serial)
+	if err != nil {
+		return err
+	}
+	res, err := adbCli.ScreenRecord(serial, seconds, bitRate, outPath)
+	if err != nil {
+		return err
+	}
+	printJSON(res)
+	return nil
+}
+
+func cmdWaitStable(devCli *device.Client, rest []string) error {
+	timeoutSec := 3.0
+	quietMs := 350
+	for i := 0; i < len(rest); i++ {
+		switch rest[i] {
+		case "--timeout":
+			if i+1 < len(rest) {
+				timeoutSec, _ = strconv.ParseFloat(rest[i+1], 64)
+				i++
+			}
+		case "--quiet-ms":
+			if i+1 < len(rest) {
+				quietMs, _ = strconv.Atoi(rest[i+1])
+				i++
+			}
+		}
+	}
+	el, stable, err := devCli.WaitStable(int(timeoutSec*1000), quietMs)
+	if err != nil {
+		return err
+	}
+	printJSON(map[string]any{"ok": true, "stable": stable, "elapsed_ms": el})
+	return nil
+}
+
+func cmdDismiss(adbCli *adb.Client, devCli *device.Client, espCli *esp32.Client, opts globalOpts, rest []string) error {
+	items := []string{"dismiss"}
+	for _, a := range rest {
+		items = append(items, fmt.Sprintf("%q", a))
+	}
+	r := &macro.Runner{ADB: adbCli, Dev: devCli, ESP: espCli, Serial: opts.Serial, DefaultEngine: opts.Engine}
+	steps, err := r.Run(strings.Join(items, " "))
 	if err != nil {
 		return err
 	}
@@ -514,6 +676,177 @@ func cmdTapText(adbCli *adb.Client, devCli *device.Client, espCli *esp32.Client,
 		return err
 	}
 	printJSON(res)
+	return nil
+}
+
+func cmdTapID(adbCli *adb.Client, devCli *device.Client, espCli *esp32.Client, opts globalOpts, rest []string) error {
+	if len(rest) == 0 {
+		return errors.New("用法: phone-turbo tap-id <resource-id> [--index 0] [--hold ms]")
+	}
+	resID := rest[0]
+	idx := 0
+	hold := 8
+	for i := 1; i < len(rest); i++ {
+		switch rest[i] {
+		case "--index":
+			if i+1 < len(rest) {
+				idx, _ = strconv.Atoi(rest[i+1])
+				i++
+			}
+		case "--hold":
+			if i+1 < len(rest) {
+				if v, e := strconv.Atoi(rest[i+1]); e == nil && v > 0 {
+					hold = v
+				}
+				i++
+			}
+		}
+	}
+	resp, err := devCli.FindByRes(resID)
+	if err != nil {
+		return err
+	}
+	if len(resp.Nodes) <= idx {
+		return fmt.Errorf("未找到资源ID '%s' 对应的控件（可见节点 %d 个，ui %dms）", resID, len(resp.Nodes), resp.ElapsedMs)
+	}
+	n := resp.Nodes[idx]
+	r := &macro.Runner{ADB: adbCli, Dev: devCli, ESP: espCli, Serial: opts.Serial, DefaultEngine: opts.Engine}
+	steps, err := r.Run(fmt.Sprintf("tap %d %d %d", n.X, n.Y, hold))
+	if err != nil {
+		return err
+	}
+	printJSON(map[string]any{
+		"ok":          true,
+		"resource_id": resID,
+		"matched":     n.Label,
+		"res":         n.Res,
+		"x":           n.X,
+		"y":           n.Y,
+		"result":      steps[0],
+	})
+	return nil
+}
+
+func cmdScrollTo(adbCli *adb.Client, devCli *device.Client, espCli *esp32.Client, opts globalOpts, rest []string) error {
+	if len(rest) == 0 {
+		return errors.New("用法: phone-turbo scroll-to <关键词> [--max 8] [--tap]")
+	}
+	kw := rest[0]
+	maxSwipes := 8
+	doTap := false
+	for i := 1; i < len(rest); i++ {
+		switch rest[i] {
+		case "--max":
+			if i+1 < len(rest) {
+				if v, e := strconv.Atoi(rest[i+1]); e == nil && v > 0 {
+					maxSwipes = v
+				}
+				i++
+			}
+		case "--tap":
+			doTap = true
+		}
+	}
+	script := fmt.Sprintf("scroll-to %q %d", kw, maxSwipes)
+	if doTap {
+		script += " --tap"
+	}
+	r := &macro.Runner{ADB: adbCli, Dev: devCli, ESP: espCli, Serial: opts.Serial, DefaultEngine: opts.Engine}
+	steps, err := r.Run(script)
+	if err != nil {
+		return err
+	}
+	printJSON(steps[0])
+	return nil
+}
+
+func cmdSwipeDir(adbCli *adb.Client, devCli *device.Client, espCli *esp32.Client, opts globalOpts, rest []string) error {
+	if len(rest) == 0 {
+		return errors.New("用法: phone-turbo swipe-dir <up|down|left|right> [--scale 0.5] [--ms 300]")
+	}
+	dir := rest[0]
+	scale := 0.5
+	dur := 300
+	for i := 1; i < len(rest); i++ {
+		switch rest[i] {
+		case "--scale":
+			if i+1 < len(rest) {
+				if v, e := strconv.ParseFloat(rest[i+1], 64); e == nil && v > 0.05 && v <= 0.95 {
+					scale = v
+				}
+				i++
+			}
+		case "--ms":
+			if i+1 < len(rest) {
+				if v, e := strconv.Atoi(rest[i+1]); e == nil && v > 0 {
+					dur = v
+				}
+				i++
+			}
+		}
+	}
+	r := &macro.Runner{ADB: adbCli, Dev: devCli, ESP: espCli, Serial: opts.Serial, DefaultEngine: opts.Engine}
+	steps, err := r.Run(fmt.Sprintf("swipe-dir %s %g --ms %d", dir, scale, dur))
+	if err != nil {
+		return err
+	}
+	printJSON(steps[0])
+	return nil
+}
+
+func cmdOpenURL(adbCli *adb.Client, opts globalOpts, rest []string) error {
+	if len(rest) == 0 {
+		return errors.New("用法: phone-turbo url <url>")
+	}
+	serial, err := adbCli.PickSerial(opts.Serial)
+	if err != nil {
+		return err
+	}
+	t0 := time.Now()
+	out, err := adbCli.OpenURL(serial, rest[0], 8*time.Second)
+	if err != nil {
+		return err
+	}
+	printJSON(map[string]any{"ok": true, "url": rest[0], "elapsed_ms": time.Since(t0).Milliseconds(), "out": out})
+	return nil
+}
+
+func cmdLogcat(adbCli *adb.Client, opts globalOpts, rest []string) error {
+	lines := 200
+	filter := ""
+	clear := false
+	for i := 0; i < len(rest); i++ {
+		switch rest[i] {
+		case "--lines":
+			if i+1 < len(rest) {
+				lines, _ = strconv.Atoi(rest[i+1])
+				i++
+			}
+		case "--filter":
+			if i+1 < len(rest) {
+				filter = rest[i+1]
+				i++
+			}
+		case "--clear":
+			clear = true
+		}
+	}
+	serial, err := adbCli.PickSerial(opts.Serial)
+	if err != nil {
+		return err
+	}
+	if clear {
+		if _, err := adbCli.Logcat(serial, 0, "", true, 5*time.Second); err != nil {
+			return err
+		}
+		printJSON(map[string]any{"ok": true, "cleared": true})
+		return nil
+	}
+	logLines, err := adbCli.Logcat(serial, lines, filter, false, 8*time.Second)
+	if err != nil {
+		return err
+	}
+	printJSON(map[string]any{"ok": true, "count": len(logLines), "lines": logLines})
 	return nil
 }
 
@@ -781,15 +1114,28 @@ func printUsage() {
   info / current        毫秒级查询分辨率、亮屏状态与当前前台包名
   ui [--filter kw]      可见子树剪枝抓取当前屏幕控件树（支持 --json / --all-windows）
   find <kw>             5ms 级系统原生关键词定位控件坐标
-  tap <x> <y> [--hold ms] 点击像素坐标（--hold 600 为长按）
+  tap <x> <y> [--hold ms] [--count 2] 点击像素坐标（--hold 600 长按；--count 2 双击）
   tap-text <kw>         原生极速文字定位并点击（支持 --index N / --hold ms / --optional）
+  tap-id <res-id>       按 Android resource-id 定位并点击/长按（--index / --hold ms）
   wait-text <kw>        手机本地高频轮询等待文字出现（支持 --timeout 5 --tap）
   wait-gone <kw>        等待加载框或开屏广告消失（支持 --timeout 5）
+  wait-stable           等待界面稳定（--timeout 3 --quiet-ms 350）
+  dismiss [更多文案]    自动尝试关闭常见弹窗/广告/权限提示
   swipe x1 y1 x2 y2     拟人缓动曲线滑动（支持 --ms 180）
+  swipe-dir <dir>       方向滑动 up/down/left/right（--scale 0.5 / --ms 300）
+  scroll-to <kw>        自动滚动查找文字控件（--max 8 / --tap）
+  url <url>             用系统默认应用打开 URL / deep link
+  logcat                拉取设备日志（--lines N / --filter kw / --clear）
+  shell <cmd>           直接执行设备 shell 命令（输出截断 64KB）
+  app-stop <pkg>        强制停止应用（am force-stop）
+  app-clear <pkg>       清除应用数据（pm clear）
+  app-install <apk>     安装/覆盖安装本地 APK（adb install -r）
+  app-uninstall <pkg>   卸载应用（pm uninstall）
+  record-screen         设备录屏并回传 MP4（--seconds 5 / --out /tmp/phone-screen.mp4 / --bit-rate）
   key <name>            发送按键：home / back / enter / wake / recent / vol_up / ...
   text <内容>           输入文本（支持 ASCII 直注与中文无障碍/剪贴板输入）
   shot                  GPU 直截 + 手机端内存缩图 JPEG（支持 --out / --max-size / --quality）
-  macro "<script>"      单长连接连发多步宏（支持 open/wait-text/wait-tap/tap-text-if/ui/shot/...）
+  macro "<script>"      单长连接连发多步宏（支持 open/wait-text/wait-tap/tap-text-if/scroll-to/swipe-dir/url/ui/shot/...）
   douyin                自适应分辨率 + 自动重连的抖音纯浏览随机翻页守护引擎
   omni <subcmd>         控制 ESP32-Omni 全硬件工作台（status/selftest/oled/led/speak/tone/record/lamp/set-host）
   mcp                   启动标准 MCP Server（JSON-RPC 2.0 over stdio，常驻长连接供 AI 调用）

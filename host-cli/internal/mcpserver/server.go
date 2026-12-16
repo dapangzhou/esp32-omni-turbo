@@ -138,7 +138,7 @@ func (s *Server) HandleRPC(req rpcMsg) *rpcMsg {
 				"name":    "phone-turbo",
 				"version": s.Version,
 			},
-			"instructions": "L5 high-speed Android controller backed by on-device persistent PhoneTurboServer (UiAutomation + InputManagerGlobal) with optional ESP32-S3 hardware stylus fallback. Prefer phone_macro / phone_ui / phone_find / phone_wait_text over repeated screenshots for 10x-100x speed. Never bypass lock screens, app locks, payment keyboards, or system privacy shields; always confirm with the user before sending messages or irreversible actions.",
+			"instructions": "L5 high-speed Android controller backed by on-device persistent PhoneTurboServer (UiAutomation + InputManagerGlobal) with optional ESP32-S3 hardware stylus fallback. Prefer phone_macro / phone_ui / phone_find / phone_wait_text / phone_scroll_to / phone_tap_text / phone_tap_id over repeated screenshots for 10x-100x speed; use phone_swipe_dir for directional swipes, phone_open_url for deep links and phone_logcat for diagnostics. Never bypass lock screens, app locks, payment keyboards, or system privacy shields; always confirm with the user before sending messages or irreversible actions.",
 		})
 
 	case "ping":
@@ -219,6 +219,7 @@ func ToolDefinitions() []toolDef {
 				"x":       intProp("X coordinate in native screen pixels."),
 				"y":       intProp("Y coordinate in native screen pixels."),
 				"hold_ms": intProp("Hold duration in milliseconds for long press (default 8; use ~600-800 for long press)."),
+				"count":   intProp("Number of taps in quick succession (2 = double tap, 1-5, default 1)."),
 				"engine":  engineProp,
 			}),
 		},
@@ -293,6 +294,93 @@ func ToolDefinitions() []toolDef {
 			InputSchema: objSchema([]string{"script"}, map[string]any{
 				"script": strProp(`Semicolon-separated macro, e.g. "open qq邮箱; wait-text 收件箱 3; tap-text-if 跳过; ui".`),
 				"engine": engineProp,
+			}),
+		},
+		{
+			Name:        "phone_scroll_to",
+			Description: "Scroll down (swipe up) until a UI control matching keyword appears, then return its coordinates; optionally tap it when found.",
+			InputSchema: objSchema([]string{"keyword"}, map[string]any{
+				"keyword":    strProp("Text or content-desc substring to find while scrolling."),
+				"max_swipes": intProp("Maximum number of swipe attempts (default 8)."),
+				"tap":        boolProp("Tap the matched control once found (default false)."),
+				"engine":     engineProp,
+			}),
+		},
+		{
+			Name:        "phone_swipe_dir",
+			Description: "Swipe in a cardinal direction from screen center (no coordinate math needed), with adjustable distance scale and duration.",
+			InputSchema: objSchema([]string{"direction"}, map[string]any{
+				"direction":   enumProp("Swipe direction.", "up", "down", "left", "right"),
+				"scale":       numProp("Fraction of screen dimension to cover, 0.1-0.9 (default 0.5)."),
+				"duration_ms": intProp("Swipe duration in milliseconds (default 300)."),
+				"engine":      engineProp,
+			}),
+		},
+		{
+			Name:        "phone_tap_id",
+			Description: "Locate a UI node by Android resource-id (full pkg:id/name or short name) and tap its center; supports hold_ms for long press.",
+			InputSchema: objSchema([]string{"resource_id"}, map[string]any{
+				"resource_id": strProp("Android resource-id, e.g. com.example:id/button or just button."),
+				"index":       intProp("0-based match index if multiple nodes match (default 0)."),
+				"hold_ms":     intProp("Hold duration in milliseconds for long press (default 8)."),
+				"engine":      engineProp,
+			}),
+		},
+		{
+			Name:        "phone_open_url",
+			Description: "Open an http(s) URL or app deep link on the device via Android VIEW intent (default browser / matching app).",
+			InputSchema: objSchema([]string{"url"}, map[string]any{
+				"url": strProp("URL or deep link with scheme, e.g. https://example.com or weixin://."),
+			}),
+		},
+		{
+			Name:        "phone_logcat",
+			Description: "Read recent Android logcat lines (optionally substring filtered on host) or clear the log buffer for app diagnostics.",
+			InputSchema: objSchema(nil, map[string]any{
+				"lines":  intProp("Number of trailing lines to fetch (default 200, max 2000)."),
+				"filter": strProp("Optional case-insensitive substring filter applied on host."),
+				"clear":  boolProp("If true, clear the logcat buffer instead of reading."),
+			}),
+		},
+		{
+			Name:        "phone_wait_stable",
+			Description: "Poll the visible UI until its label signature stays unchanged for quiet_ms (waits out animations/loading without knowing a specific text).",
+			InputSchema: objSchema(nil, map[string]any{
+				"timeout_sec": numProp("Maximum wait duration in seconds (default 3.0)."),
+				"quiet_ms":    intProp("Required stable duration in milliseconds (default 350)."),
+			}),
+		},
+		{
+			Name:        "phone_dismiss",
+			Description: "Try to dismiss common popups/ads/permission prompts by tapping the first visible candidate text (跳过/关闭/我知道了/以后再说/允许/同意...).",
+			InputSchema: objSchema(nil, map[string]any{
+				"extra":  strProp("Optional extra candidate text to try first."),
+				"engine": engineProp,
+			}),
+		},
+		{
+			Name:        "phone_shell",
+			Description: "Execute a raw ADB shell command on the device (dumpsys/pm/settings/am/content etc.) and return stdout (truncated to 64KB).",
+			InputSchema: objSchema([]string{"command"}, map[string]any{
+				"command": strProp("Shell command to execute on the device."),
+			}),
+		},
+		{
+			Name:        "phone_app_manage",
+			Description: "Manage apps: stop (force-stop), clear (wipe app data), uninstall by package name, or install from a local APK path.",
+			InputSchema: objSchema([]string{"action"}, map[string]any{
+				"action":   enumProp("App management action.", "stop", "clear", "uninstall", "install"),
+				"package":  strProp("Android package name (required for stop/clear/uninstall)."),
+				"apk_path": strProp("Local APK path on host (required for install)."),
+			}),
+		},
+		{
+			Name:        "phone_record_screen",
+			Description: "Record the device screen with Android screenrecord for N seconds and save the MP4 to a local path.",
+			InputSchema: objSchema(nil, map[string]any{
+				"seconds":  intProp("Recording duration in seconds (1-180, default 5)."),
+				"out_path": strProp("Local output MP4 path (default /tmp/phone-screen.mp4)."),
+				"bit_rate": intProp("Video bit rate in bps (default 4000000)."),
 			}),
 		},
 		// ======== ESP32-Omni 全硬件工作台工具 ========
@@ -573,8 +661,15 @@ func (s *Server) callTool(name string, args map[string]any) map[string]any {
 		if holdMs <= 0 {
 			holdMs = 8
 		}
+		count := intArg("count", 1)
+		if count <= 0 {
+			count = 1
+		}
+		if count > 5 {
+			count = 5
+		}
 		r := s.newRunner(engine)
-		steps, err := r.Run(fmt.Sprintf("tap %d %d %d", x, y, holdMs))
+		steps, err := r.Run(fmt.Sprintf("tap %d %d %d %d", x, y, holdMs, count))
 		if err != nil {
 			return textResult(err.Error(), true)
 		}
@@ -744,6 +839,194 @@ func (s *Server) callTool(name string, args map[string]any) map[string]any {
 			"total_ms": time.Since(t0).Milliseconds(),
 			"steps":    steps,
 		}, false)
+
+	case "phone_scroll_to":
+		kw := strArg("keyword", "")
+		if kw == "" {
+			return textResult("missing required argument: keyword", true)
+		}
+		maxSwipes := intArg("max_swipes", 8)
+		if maxSwipes <= 0 {
+			maxSwipes = 8
+		}
+		script := fmt.Sprintf("scroll-to %q %d", kw, maxSwipes)
+		if boolArg("tap", false) {
+			script += " --tap"
+		}
+		r := s.newRunner(engine)
+		steps, err := r.Run(script)
+		if err != nil {
+			return textResult(err.Error(), true)
+		}
+		return jsonTextResult(steps[0], false)
+
+	case "phone_swipe_dir":
+		dir := strings.ToLower(strArg("direction", ""))
+		if dir == "" {
+			return textResult("missing required argument: direction (up/down/left/right)", true)
+		}
+		scale := floatArg("scale", 0.5)
+		dur := intArg("duration_ms", 300)
+		if dur <= 0 {
+			dur = 300
+		}
+		r := s.newRunner(engine)
+		steps, err := r.Run(fmt.Sprintf("swipe-dir %s %g --ms %d", dir, scale, dur))
+		if err != nil {
+			return textResult(err.Error(), true)
+		}
+		return jsonTextResult(steps[0], false)
+
+	case "phone_tap_id":
+		resID := strArg("resource_id", "")
+		if resID == "" {
+			return textResult("missing required argument: resource_id", true)
+		}
+		idx := intArg("index", 0)
+		holdMs := intArg("hold_ms", 8)
+		if holdMs <= 0 {
+			holdMs = 8
+		}
+		resp, err := s.Dev.FindByRes(resID)
+		if err != nil {
+			return textResult(err.Error(), true)
+		}
+		if len(resp.Nodes) <= idx {
+			return textResult(fmt.Sprintf("resource id %q not found among %d visible nodes", resID, len(resp.Nodes)), true)
+		}
+		n := resp.Nodes[idx]
+		r := s.newRunner(engine)
+		steps, err := r.Run(fmt.Sprintf("tap %d %d %d", n.X, n.Y, holdMs))
+		if err != nil {
+			return textResult(err.Error(), true)
+		}
+		return jsonTextResult(map[string]any{
+			"ok":          true,
+			"resource_id": resID,
+			"matched":     n.Label,
+			"x":           n.X,
+			"y":           n.Y,
+			"result":      steps[0],
+		}, false)
+
+	case "phone_open_url":
+		rawURL := strArg("url", "")
+		if rawURL == "" {
+			return textResult("missing required argument: url", true)
+		}
+		serial, err := s.ADB.PickSerial(s.Serial)
+		if err != nil {
+			return textResult(err.Error(), true)
+		}
+		out, err := s.ADB.OpenURL(serial, rawURL, 8*time.Second)
+		if err != nil {
+			return textResult(err.Error(), true)
+		}
+		return jsonTextResult(map[string]any{"ok": true, "url": rawURL, "out": out}, false)
+
+	case "phone_logcat":
+		serial, err := s.ADB.PickSerial(s.Serial)
+		if err != nil {
+			return textResult(err.Error(), true)
+		}
+		if boolArg("clear", false) {
+			if _, err := s.ADB.Logcat(serial, 0, "", true, 5*time.Second); err != nil {
+				return textResult(err.Error(), true)
+			}
+			return jsonTextResult(map[string]any{"ok": true, "cleared": true}, false)
+		}
+		logLines, err := s.ADB.Logcat(serial, intArg("lines", 200), strArg("filter", ""), false, 8*time.Second)
+		if err != nil {
+			return textResult(err.Error(), true)
+		}
+		return jsonTextResult(map[string]any{"ok": true, "count": len(logLines), "lines": logLines}, false)
+
+	case "phone_wait_stable":
+		timeoutSec := floatArg("timeout_sec", 3.0)
+		quietMs := intArg("quiet_ms", 350)
+		elapsed, stable, err := s.Dev.WaitStable(int(timeoutSec*1000), quietMs)
+		if err != nil {
+			return textResult(err.Error(), true)
+		}
+		return jsonTextResult(map[string]any{"ok": true, "stable": stable, "elapsed_ms": elapsed}, false)
+
+	case "phone_dismiss":
+		script := "dismiss"
+		if extra := strArg("extra", ""); extra != "" {
+			script += " " + fmt.Sprintf("%q", extra)
+		}
+		r := s.newRunner(engine)
+		steps, err := r.Run(script)
+		if err != nil {
+			return textResult(err.Error(), true)
+		}
+		return jsonTextResult(steps[0], false)
+
+	case "phone_shell":
+		cmd := strArg("command", "")
+		if cmd == "" {
+			return textResult("missing required argument: command", true)
+		}
+		serial, err := s.ADB.PickSerial(s.Serial)
+		if err != nil {
+			return textResult(err.Error(), true)
+		}
+		t0 := time.Now()
+		out, err := s.ADB.Shell(serial, cmd, 15*time.Second)
+		if err != nil {
+			return textResult(err.Error(), true)
+		}
+		if len(out) > 64*1024 {
+			out = out[:64*1024] + "\n...[truncated]"
+		}
+		return jsonTextResult(map[string]any{"ok": true, "elapsed_ms": time.Since(t0).Milliseconds(), "output": out}, false)
+
+	case "phone_app_manage":
+		action := strings.ToLower(strArg("action", ""))
+		if action == "" {
+			return textResult("missing required argument: action", true)
+		}
+		serial, err := s.ADB.PickSerial(s.Serial)
+		if err != nil {
+			return textResult(err.Error(), true)
+		}
+		if action == "install" {
+			apk := strArg("apk_path", "")
+			if apk == "" {
+				return textResult("missing required argument: apk_path", true)
+			}
+			out, err := s.ADB.InstallAPK(serial, apk, 60*time.Second)
+			if err != nil {
+				return textResult(err.Error(), true)
+			}
+			return jsonTextResult(map[string]any{"ok": true, "action": action, "apk_path": apk, "out": out}, false)
+		}
+		pkg := strArg("package", "")
+		if pkg == "" {
+			return textResult("missing required argument: package", true)
+		}
+		out, err := s.ADB.ManageApp(serial, action, pkg, 15*time.Second)
+		if err != nil {
+			return textResult(err.Error(), true)
+		}
+		return jsonTextResult(map[string]any{"ok": true, "action": action, "package": pkg, "out": out}, false)
+
+	case "phone_record_screen":
+		seconds := intArg("seconds", 5)
+		if seconds <= 0 {
+			seconds = 5
+		}
+		bitRate := intArg("bit_rate", 4000000)
+		outPath := strArg("out_path", "/tmp/phone-screen.mp4")
+		serial, err := s.ADB.PickSerial(s.Serial)
+		if err != nil {
+			return textResult(err.Error(), true)
+		}
+		res, err := s.ADB.ScreenRecord(serial, seconds, bitRate, outPath)
+		if err != nil {
+			return textResult(err.Error(), true)
+		}
+		return jsonTextResult(res, false)
 
 	case "esp32_omni_status":
 		oc := s.omniClient(strArg("host", ""))

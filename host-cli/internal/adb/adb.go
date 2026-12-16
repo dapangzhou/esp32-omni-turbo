@@ -25,6 +25,31 @@ const (
 	AppCacheTTL = 24 * time.Hour
 )
 
+var urlSchemeRe = regexp.MustCompile(`^([a-zA-Z][a-zA-Z0-9+.\-]*):(.+)$`)
+
+var blockedURLSchemes = map[string]bool{
+	"javascript": true,
+	"file":       true,
+	"content":    true,
+	"data":       true,
+	"intent":     true,
+}
+
+func validateOpenURL(u string) error {
+	m := urlSchemeRe.FindStringSubmatch(u)
+	if m == nil {
+		return fmt.Errorf("无效 URL（缺少 scheme 或内容）: %s", u)
+	}
+	if blockedURLSchemes[strings.ToLower(m[1])] {
+		return fmt.Errorf("不支持的 URL scheme: %s", m[1])
+	}
+	return nil
+}
+
+func shellSingleQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
 // Device 表示一个 ADB 设备条目。
 type Device struct {
 	Serial     string `json:"serial"`
@@ -49,60 +74,60 @@ type StateCache struct {
 
 // BuiltinAliases 常用中文/英文 App 名称到包名映射。
 var BuiltinAliases = map[string][]string{
-	"微信":    {"com.tencent.mm"},
-	"wechat": {"com.tencent.mm"},
-	"wx":    {"com.tencent.mm"},
-	"qq":    {"com.tencent.mobileqq"},
-	"qq邮箱":  {"com.tencent.androidqqmail"},
-	"qqmail": {"com.tencent.androidqqmail"},
-	"邮箱":    {"com.tencent.androidqqmail"},
-	"企业微信":  {"com.tencent.wework"},
-	"钉钉":    {"com.alibaba.android.rimet"},
-	"飞书":    {"com.ss.android.lark"},
-	"soul":  {"cn.soulapp.android"},
-	"天气":    {"com.vivo.weather", "com.miui.weather2", "com.coloros.weather2"},
-	"设置":    {"com.android.settings"},
+	"微信":       {"com.tencent.mm"},
+	"wechat":   {"com.tencent.mm"},
+	"wx":       {"com.tencent.mm"},
+	"qq":       {"com.tencent.mobileqq"},
+	"qq邮箱":     {"com.tencent.androidqqmail"},
+	"qqmail":   {"com.tencent.androidqqmail"},
+	"邮箱":       {"com.tencent.androidqqmail"},
+	"企业微信":     {"com.tencent.wework"},
+	"钉钉":       {"com.alibaba.android.rimet"},
+	"飞书":       {"com.ss.android.lark"},
+	"soul":     {"cn.soulapp.android"},
+	"天气":       {"com.vivo.weather", "com.miui.weather2", "com.coloros.weather2"},
+	"设置":       {"com.android.settings"},
 	"settings": {"com.android.settings"},
-	"知乎":    {"com.zhihu.android"},
+	"知乎":       {"com.zhihu.android"},
 	"deepseek": {"com.deepseek.chat"},
-	"kimi":  {"com.moonshot.kimichat"},
-	"豆包":    {"com.larus.nova"},
-	"wps":   {"cn.wps.moffice_eng"},
-	"支付宝":   {"com.eg.android.AlipayGphone"},
-	"淘宝":    {"com.taobao.taobao"},
-	"京东":    {"com.jingdong.app.mall"},
-	"拼多多":   {"com.xunmeng.pinduoduo"},
-	"美团":    {"com.sankuai.meituan"},
-	"高德":    {"com.autonavi.minimap"},
-	"高德地图":  {"com.autonavi.minimap"},
-	"抖音":    {"com.ss.android.ugc.aweme"},
-	"抖音精选":  {"com.ss.android.ugc.aweme.lite", "com.ss.android.yumme.video"},
-	"快手":    {"com.smile.gifmaker"},
-	"b站":    {"tv.danmaku.bili"},
-	"哔哩哔哩":  {"tv.danmaku.bili"},
+	"kimi":     {"com.moonshot.kimichat"},
+	"豆包":       {"com.larus.nova"},
+	"wps":      {"cn.wps.moffice_eng"},
+	"支付宝":      {"com.eg.android.AlipayGphone"},
+	"淘宝":       {"com.taobao.taobao"},
+	"京东":       {"com.jingdong.app.mall"},
+	"拼多多":      {"com.xunmeng.pinduoduo"},
+	"美团":       {"com.sankuai.meituan"},
+	"高德":       {"com.autonavi.minimap"},
+	"高德地图":     {"com.autonavi.minimap"},
+	"抖音":       {"com.ss.android.ugc.aweme"},
+	"抖音精选":     {"com.ss.android.ugc.aweme.lite", "com.ss.android.yumme.video"},
+	"快手":       {"com.smile.gifmaker"},
+	"b站":       {"tv.danmaku.bili"},
+	"哔哩哔哩":     {"tv.danmaku.bili"},
 	"bilibili": {"tv.danmaku.bili"},
-	"网易云":   {"com.netease.cloudmusic"},
-	"网易云音乐": {"com.netease.cloudmusic"},
-	"qq音乐":  {"com.tencent.qqmusic"},
-	"微博":    {"com.sina.weibo"},
-	"小红书":   {"com.xingin.xhs"},
-	"夸克":    {"com.quark.browser"},
-	"百度":    {"com.baidu.searchbox"},
-	"chrome": {"com.android.chrome"},
-	"腾讯会议":  {"com.tencent.wemeet.app"},
-	"微信读书":  {"com.tencent.weread"},
-	"boss直聘": {"com.hpbr.bosszhipin"},
-	"keep":  {"com.gotokeep.keep"},
-	"扫描全能王": {"com.intsig.camscanner"},
-	"东方财富":  {"com.eastmoney.android.berlin"},
-	"同花顺":   {"com.hexin.plat.android"},
-	"雪球":    {"com.xueqiu.android"},
-	"manina": {"ai.manina.agent", "ai.manina.agent.debug"},
-	"相册":    {"com.vivo.gallery", "com.android.gallery3d"},
-	"相机":    {"com.android.camera"},
-	"日历":    {"com.bbk.calendar", "com.android.calendar"},
-	"时钟":    {"com.android.BBKClock", "com.android.deskclock"},
-	"计算器":   {"com.android.bbkcalculator", "com.android.calculator2"},
+	"网易云":      {"com.netease.cloudmusic"},
+	"网易云音乐":    {"com.netease.cloudmusic"},
+	"qq音乐":     {"com.tencent.qqmusic"},
+	"微博":       {"com.sina.weibo"},
+	"小红书":      {"com.xingin.xhs"},
+	"夸克":       {"com.quark.browser"},
+	"百度":       {"com.baidu.searchbox"},
+	"chrome":   {"com.android.chrome"},
+	"腾讯会议":     {"com.tencent.wemeet.app"},
+	"微信读书":     {"com.tencent.weread"},
+	"boss直聘":   {"com.hpbr.bosszhipin"},
+	"keep":     {"com.gotokeep.keep"},
+	"扫描全能王":    {"com.intsig.camscanner"},
+	"东方财富":     {"com.eastmoney.android.berlin"},
+	"同花顺":      {"com.hexin.plat.android"},
+	"雪球":       {"com.xueqiu.android"},
+	"manina":   {"ai.manina.agent", "ai.manina.agent.debug"},
+	"相册":       {"com.vivo.gallery", "com.android.gallery3d"},
+	"相机":       {"com.android.camera"},
+	"日历":       {"com.bbk.calendar", "com.android.calendar"},
+	"时钟":       {"com.android.BBKClock", "com.android.deskclock"},
+	"计算器":      {"com.android.bbkcalculator", "com.android.calculator2"},
 }
 
 // Client 通过原生 ADB Server 协议（127.0.0.1:5037）通信，零 fork 开销。
@@ -328,6 +353,160 @@ func (c *Client) ExecRaw(serial, command string, timeout time.Duration) ([]byte,
 		return nil, err
 	}
 	return io.ReadAll(conn)
+}
+
+// OpenURL 在手机上用系统默认浏览器/对应 App 打开 URL 或 deep link（POSIX 单引号转义防 shell 注入）。
+func (c *Client) OpenURL(serial, rawURL string, timeout time.Duration) (string, error) {
+	u := strings.TrimSpace(rawURL)
+	if err := validateOpenURL(u); err != nil {
+		return "", err
+	}
+	out, err := c.Shell(serial, "am start -a android.intent.action.VIEW -d "+shellSingleQuote(u), timeout)
+	if err != nil {
+		return "", err
+	}
+	if strings.Contains(out, "Error") || strings.Contains(out, "Exception") {
+		return out, fmt.Errorf("打开 URL 失败: %s", strings.TrimSpace(out))
+	}
+	return strings.TrimSpace(out), nil
+}
+
+// Logcat 拉取设备日志最后 lines 行并可按关键字（大小写不敏感）过滤；clear=true 时清空日志缓冲。
+func (c *Client) Logcat(serial string, lines int, filter string, clear bool, timeout time.Duration) ([]string, error) {
+	if clear {
+		_, err := c.Shell(serial, "logcat -c", 3*time.Second)
+		return nil, err
+	}
+	if lines <= 0 {
+		lines = 200
+	}
+	if lines > 2000 {
+		lines = 2000
+	}
+	out, err := c.Shell(serial, fmt.Sprintf("logcat -d -t %d -v threadtime", lines), timeout)
+	if err != nil {
+		return nil, err
+	}
+	lf := strings.ToLower(strings.TrimSpace(filter))
+	result := make([]string, 0, lines)
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimRight(line, "\r")
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		if lf != "" && !strings.Contains(strings.ToLower(line), lf) {
+			continue
+		}
+		result = append(result, line)
+	}
+	return result, nil
+}
+
+var pkgNameRe = regexp.MustCompile(`^[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)+$`)
+
+func validatePackageName(pkg string) error {
+	if !pkgNameRe.MatchString(pkg) {
+		return fmt.Errorf("无效包名: %q", pkg)
+	}
+	return nil
+}
+
+// ManageApp 执行应用管理操作：stop(强制停止) / clear(清除数据) / uninstall(卸载)。
+func (c *Client) ManageApp(serial, action, pkg string, timeout time.Duration) (string, error) {
+	if err := validatePackageName(pkg); err != nil {
+		return "", err
+	}
+	var cmd string
+	switch action {
+	case "stop":
+		cmd = "am force-stop " + pkg
+	case "clear":
+		cmd = "pm clear " + pkg
+	case "uninstall":
+		cmd = "pm uninstall " + pkg
+	default:
+		return "", fmt.Errorf("不支持的应用操作: %s", action)
+	}
+	out, err := c.Shell(serial, cmd, timeout)
+	if err != nil {
+		return "", err
+	}
+	o := strings.TrimSpace(out)
+	if strings.Contains(o, "Failure") || strings.Contains(o, "Exception") {
+		return o, fmt.Errorf("操作失败: %s", o)
+	}
+	return o, nil
+}
+
+// InstallAPK 通过 adb install -r 安装/覆盖安装本地 APK。
+func (c *Client) InstallAPK(serial, apkPath string, timeout time.Duration) (string, error) {
+	st, err := os.Stat(apkPath)
+	if err != nil {
+		return "", fmt.Errorf("APK 不存在: %w", err)
+	}
+	if st.IsDir() {
+		return "", fmt.Errorf("需要 APK 文件而非目录: %s", apkPath)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "adb", "-s", serial, "install", "-r", apkPath).CombinedOutput()
+	s := strings.TrimSpace(string(out))
+	if err != nil || strings.Contains(s, "Failure") {
+		return s, fmt.Errorf("adb install 失败: %s", s)
+	}
+	return s, nil
+}
+
+// PullFile 从设备拉取文件到本机路径（自动创建父目录）。
+func (c *Client) PullFile(serial, remotePath, localPath string, timeout time.Duration) error {
+	_ = os.MkdirAll(filepath.Dir(localPath), 0o755)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "adb", "-s", serial, "pull", remotePath, localPath).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("adb pull 失败: %v (%s)", err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+// ScreenRecord 调用设备 screenrecord 录制 seconds 秒 MP4 并拉回本地 outPath。
+func (c *Client) ScreenRecord(serial string, seconds, bitRate int, outPath string) (map[string]any, error) {
+	if seconds <= 0 {
+		seconds = 5
+	}
+	if seconds > 180 {
+		seconds = 180
+	}
+	if bitRate <= 0 {
+		bitRate = 4000000
+	}
+	if outPath == "" {
+		outPath = "/tmp/phone-screen.mp4"
+	}
+	remote := "/data/local/tmp/pt_screenrecord.mp4"
+	_, _ = c.Shell(serial, "rm -f "+remote, 3*time.Second)
+	cmd := fmt.Sprintf("screenrecord --time-limit %d --bit-rate %d %s", seconds, bitRate, remote)
+	if _, err := c.Shell(serial, cmd, time.Duration(seconds)*time.Second+12*time.Second); err != nil {
+		return nil, fmt.Errorf("screenrecord 失败: %w", err)
+	}
+	if err := c.PullFile(serial, remote, outPath, 60*time.Second); err != nil {
+		return nil, err
+	}
+	_, _ = c.Shell(serial, "rm -f "+remote, 3*time.Second)
+	st, err := os.Stat(outPath)
+	if err != nil {
+		return nil, err
+	}
+	if st.Size() < 100 {
+		return nil, fmt.Errorf("录屏文件为空（size=%d）", st.Size())
+	}
+	return map[string]any{
+		"ok":       true,
+		"path":     outPath,
+		"size_kb":  float64(int(float64(st.Size())/102.4)) / 10.0,
+		"seconds":  seconds,
+		"bit_rate": bitRate,
+	}, nil
 }
 
 // Forward 建立本机 TCP 到手机端 localabstract 套接字的端口转发。

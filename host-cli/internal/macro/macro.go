@@ -99,7 +99,13 @@ func (r *Runner) Run(script string) ([]map[string]any, error) {
 					holdMs = v
 				}
 			}
-			res, err := r.doTap(x, y, holdMs, stepEngine)
+			count := 1
+			if len(filtered) > 4 {
+				if v, e := strconv.Atoi(filtered[4]); e == nil && v > 0 {
+					count = v
+				}
+			}
+			res, err := r.doMultiTap(x, y, holdMs, count, stepEngine)
 			if err != nil {
 				return results, err
 			}
@@ -210,6 +216,174 @@ func (r *Runner) Run(script string) ([]map[string]any, error) {
 				return results, err
 			}
 			mergeMap(stepRes, res)
+
+		case "scroll-to":
+			kw := requireArg(filtered, 1, rawStep)
+			if kw == "" {
+				return results, fmt.Errorf("scroll-to 缺少关键词")
+			}
+			maxSwipes := 8
+			doTap := false
+			for i := 2; i < len(filtered); i++ {
+				if filtered[i] == "--tap" {
+					doTap = true
+					continue
+				}
+				if v, e := strconv.Atoi(filtered[i]); e == nil && v > 0 {
+					maxSwipes = v
+				}
+			}
+			tStart := time.Now()
+			swipesDone := 0
+			found := false
+			matched := ""
+			fx, fy := 0, 0
+			for attempt := 0; attempt <= maxSwipes; attempt++ {
+				resp, err := r.Dev.Find(kw)
+				if err != nil {
+					return results, err
+				}
+				if len(resp.Nodes) > 0 {
+					n := resp.Nodes[0]
+					found = true
+					matched = n.Label
+					fx, fy = n.X, n.Y
+					swipesDone = attempt
+					break
+				}
+				if attempt == maxSwipes {
+					break
+				}
+				w, h := r.screenDims()
+				cx := w / 2
+				x2 := cx + (attempt%2)*8 - 4
+				if _, err := r.Dev.Swipe(cx, int(float64(h)*0.72), x2, int(float64(h)*0.30), 320, true); err != nil {
+					return results, err
+				}
+				time.Sleep(320 * time.Millisecond)
+			}
+			if !found {
+				return results, fmt.Errorf("滚动 %d 次未找到包含 '%s' 的控件", maxSwipes, kw)
+			}
+			if doTap {
+				if _, err := r.doTap(fx, fy, 8, stepEngine); err != nil {
+					return results, err
+				}
+			}
+			stepRes["ok"] = true
+			stepRes["swipes"] = swipesDone
+			stepRes["matched"] = matched
+			stepRes["x"] = fx
+			stepRes["y"] = fy
+			stepRes["tapped"] = doTap
+			stepRes["elapsed_ms"] = time.Since(tStart).Milliseconds()
+
+		case "swipe-dir":
+			dir := strings.ToLower(requireArg(filtered, 1, rawStep))
+			scale := 0.5
+			dur := 300
+			for i := 2; i < len(filtered); i++ {
+				if filtered[i] == "--ms" && i+1 < len(filtered) {
+					if v, e := strconv.Atoi(filtered[i+1]); e == nil && v > 0 {
+						dur = v
+					}
+					i++
+					continue
+				}
+				if v, e := strconv.ParseFloat(filtered[i], 64); e == nil && v > 0.05 && v <= 0.95 {
+					scale = v
+				}
+			}
+			w, h := r.screenDims()
+			cx, cy := w/2, h/2
+			var x1, y1, x2, y2 int
+			switch dir {
+			case "up":
+				dy := int(float64(h) * scale)
+				x1, x2, y1, y2 = cx, cx, cy+dy/2, cy-dy/2
+			case "down":
+				dy := int(float64(h) * scale)
+				x1, x2, y1, y2 = cx, cx, cy-dy/2, cy+dy/2
+			case "left":
+				dx := int(float64(w) * scale)
+				x1, x2, y1, y2 = cx+dx/2, cx-dx/2, cy, cy
+			case "right":
+				dx := int(float64(w) * scale)
+				x1, x2, y1, y2 = cx-dx/2, cx+dx/2, cy, cy
+			default:
+				return results, fmt.Errorf("swipe-dir 方向无效: %s（支持 up/down/left/right）", dir)
+			}
+			res, err := r.doSwipe(x1, y1, x2, y2, dur, stepEngine)
+			if err != nil {
+				return results, err
+			}
+			mergeMap(stepRes, res)
+
+		case "url", "open-url":
+			rawURL := requireArg(filtered, 1, rawStep)
+			if rawURL == "" {
+				return results, fmt.Errorf("url 缺少地址")
+			}
+			serial, err := r.ensureSerial()
+			if err != nil {
+				return results, err
+			}
+			out, err := r.ADB.OpenURL(serial, rawURL, 8*time.Second)
+			if err != nil {
+				return results, err
+			}
+			stepRes["ok"] = true
+			stepRes["url"] = rawURL
+			stepRes["out"] = out
+
+		case "wait-stable":
+			timeoutSec := 3.0
+			quietMs := 350
+			for i := 1; i < len(filtered); i++ {
+				if filtered[i] == "--timeout" && i+1 < len(filtered) {
+					timeoutSec, _ = strconv.ParseFloat(filtered[i+1], 64)
+					i++
+					continue
+				}
+				if filtered[i] == "--quiet-ms" && i+1 < len(filtered) {
+					quietMs, _ = strconv.Atoi(filtered[i+1])
+					i++
+					continue
+				}
+				if v, err := strconv.ParseFloat(filtered[i], 64); err == nil && v > 0 {
+					timeoutSec = v
+				}
+			}
+			el, stable, err := r.Dev.WaitStable(int(timeoutSec*1000), quietMs)
+			if err != nil {
+				return results, err
+			}
+			stepRes["ok"] = true
+			stepRes["stable"] = stable
+			stepRes["elapsed_ms"] = el
+
+		case "dismiss":
+			cands := []string{"跳过", "关闭", "我知道了", "知道了", "以后再说", "暂不更新", "取消",
+				"仅在使用中允许", "使用时允许", "始终允许", "允许", "同意", "好的"}
+			for _, extra := range filtered[1:] {
+				if extra != "" {
+					cands = append([]string{extra}, cands...)
+				}
+			}
+			dismissed := ""
+			for _, txt := range cands {
+				res, err := r.Dev.TapText(txt, 0, true)
+				if err != nil {
+					continue
+				}
+				if skipped, _ := res["skipped"].(bool); skipped {
+					continue
+				}
+				dismissed = txt
+				break
+			}
+			stepRes["ok"] = true
+			stepRes["dismissed"] = dismissed
 
 		case "ui":
 			resp, err := r.Dev.UI(false, false)
@@ -367,6 +541,33 @@ func (r *Runner) doTap(x, y, holdMs int, eng string) (map[string]any, error) {
 		}
 		return r.Dev.Tap(x, y)
 	}
+}
+
+func (r *Runner) doMultiTap(x, y, holdMs, count int, eng string) (map[string]any, error) {
+	if count <= 1 {
+		return r.doTap(x, y, holdMs, eng)
+	}
+	if count > 5 {
+		count = 5
+	}
+	if eng == "daemon" {
+		return r.Dev.TapMulti(x, y, holdMs, count)
+	}
+	var last map[string]any
+	var err error
+	for i := 0; i < count; i++ {
+		last, err = r.doTap(x, y, holdMs, eng)
+		if err != nil {
+			return nil, err
+		}
+		if i+1 < count {
+			time.Sleep(80 * time.Millisecond)
+		}
+	}
+	if last != nil {
+		last["count"] = count
+	}
+	return last, nil
 }
 
 func (r *Runner) doTapText(kw string, idx int, optional bool, holdMs int, eng string) (map[string]any, error) {

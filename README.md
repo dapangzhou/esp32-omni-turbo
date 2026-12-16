@@ -107,7 +107,7 @@ make bench
 phone-turbo mcp
 ```
 
-### MCP Server 工具清单（共 23 个：15 个手机操控 + 8 个 ESP32-Omni 硬件，常驻复用 L5 长连接）
+### MCP Server 工具清单（共 33 个：25 个手机操控 + 8 个 ESP32-Omni 硬件，常驻复用 L5 长连接）
 
 | 工具名 | 说明 |
 |---|---|
@@ -117,6 +117,16 @@ phone-turbo mcp
 | `phone_wait_text` / `phone_wait_gone` | 手机本地 35 ms 高频轮询等待控件出现/消失（告别固定 `sleep`） |
 | `phone_screenshot` | 手机 GPU 直截，默认原生 1:1 分辨率 JPEG 68%（~100 KB，零坐标偏移） |
 | `phone_macro` | 单次工具调用沿同一长连接连发多步宏，消除多轮大模型往返 |
+| `phone_scroll_to` | 自动上滑滚动查找文字控件（可 `tap=true` 直接点击），长列表/设置项一键定位 |
+| `phone_swipe_dir` | 方向滑动 `up/down/left/right`（可调 `scale` / `duration_ms`），免手算坐标 |
+| `phone_tap_id` | 按 Android `resource-id` 定位并点击/长按控件（`hold_ms`） |
+| `phone_open_url` | 用系统默认应用打开 http(s) URL 或 App deep link |
+| `phone_logcat` | 拉取设备 logcat（行数 / 关键字过滤 / 清空），应用调试诊断 |
+| `phone_wait_stable` | 轮询界面标签直到连续静止指定毫秒，等待动画/加载结束 |
+| `phone_dismiss` | 自动尝试点击常见弹窗/广告/权限提示（跳过/关闭/我知道了/允许/同意等） |
+| `phone_shell` | 设备原始 shell 命令直通（dumpsys / pm / settings / am 等，输出截断 64KB） |
+| `phone_app_manage` | 应用管理：stop 强制停止 / clear 清除数据 / uninstall 卸载 / install 安装本地 APK |
+| `phone_record_screen` | 设备录屏 N 秒并回传本地 MP4（可调时长/码率/输出路径） |
 | `esp32_omni_status` | 读取 Flash/PSRAM/Wi-Fi/I2C/OLED/音频/RGB 灯/台灯/BLE HID/按键事件全量状态 |
 | `esp32_omni_oled` | 控制 SSD1306 中文屏：标题/4 行文字/进度条/表情/仪表盘/开关/对比度/高度 |
 | `esp32_omni_led` | 控制 WS2812 RGB 灯：solid / breathe / rainbow / blink / vu / off |

@@ -55,8 +55,8 @@ func TestMCPHandshakeAndToolsList(t *testing.T) {
 	if err := json.Unmarshal([]byte(lines[2]), &r3); err != nil {
 		t.Fatalf("tools/list parse failed: %v", err)
 	}
-	if len(r3.Result.Tools) != 23 {
-		t.Fatalf("expected 23 tools (15 phone + 8 esp32_omni), got %d", len(r3.Result.Tools))
+	if len(r3.Result.Tools) != 33 {
+		t.Fatalf("expected 33 tools (25 phone + 8 esp32_omni), got %d", len(r3.Result.Tools))
 	}
 
 	// 4. unknown tool -> isError=true

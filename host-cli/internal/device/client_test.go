@@ -44,3 +44,14 @@ func TestTryQuickInfo(t *testing.T) {
 		t.Fatalf("unexpected info: %+v", info)
 	}
 }
+
+func TestUILabelsSignature(t *testing.T) {
+	a := uiLabelsSignature(&NodesResp{Nodes: []Node{{Label: "@作者"}, {Label: "评论6"}, {Label: "123"}}})
+	b := uiLabelsSignature(&NodesResp{Nodes: []Node{{Label: "评论6"}, {Label: "@作者"}, {Label: "456"}}})
+	if a == "" || a != b {
+		t.Fatalf("signature should ignore order and pure numbers: %q vs %q", a, b)
+	}
+	if c := uiLabelsSignature(&NodesResp{Nodes: []Node{{Label: "@作者B"}}}); c == a {
+		t.Fatal("different content must produce different signature")
+	}
+}
