@@ -17,7 +17,7 @@
 - 游戏：梦幻西游手游官服包名 `com.netease.my`（九游 `com.netease.my.uc`），**当前手机未安装**，执行真实任务前必须由用户安装并登录。
 - 资源分辨率：Maa_MHXY_MG v4.0.6 的模板/roi 按 1280×720（16:9）制作。自动化期间必须把手机逻辑分辨率切成 `wm size 720x1280; wm density 240`（横屏 1280×720），结束/异常退出必须 `wm size reset; wm density reset`；日志需打印 `wm size` 校验。
 - Maa_MHXY_MG（MIT）只读放在 `third_party/Maa_MHXY_MG/`（gitignore），不修改其源码；OCR 模型已在其仓库 `resource/base/model/ocr/`（`det.onnx`、`rec.onnx`、`keys.txt`），不拉取 430MB 的 `MaaCommonAssets` 子模块。
-- 依赖版本固定：`MaaFw==5.16.1`（与 Maa_MHXY_MG requirements 一致）、`pyzmq>=26.0`、`opencv-python-headless>=4.10`、`numpy>=1.26`；Python 包放 `tools/`（`tools/__init__.py`、`tools/mhxy/__init__.py`、`tools/mhxy/tests/__init__.py`），从仓库根用 `python -m tools.mhxy.<mod>` 运行。
+- 依赖版本固定：`MaaFw==5.16.1`（与 Maa_MHXY_MG requirements 一致；该正式版无 `IpcController`，使用官方 `CustomController` 子类桥接）、`opencv-python-headless>=4.10`、`numpy>=1.26`；不使用 `pyzmq`。Python 包放 `tools/`（`tools/__init__.py`、`tools/mhxy/__init__.py`、`tools/mhxy/tests/__init__.py`），从仓库根用 `python -m tools.mhxy.<mod>` 运行。
 - 所有新测试用 `unittest`，从仓库根运行：`tools/mhxy/.venv/bin/python -m unittest discover -s tools/mhxy/tests -t . -v`。
 - 控制服务默认只监听 `127.0.0.1:19850`；ESP32 直连时才显式 `--host 0.0.0.0`，仅限可信局域网。
 - 安全红线：不修改游戏文件、不绕过反作弊/锁屏/支付；程序只做截图识别 + 模拟点击。提醒用户自动化可能违反游戏用户协议、存在封号风险，只在自己的号低频学习测试，不用于多开牟利/交易。
@@ -36,8 +36,8 @@
 │  python -m tools.mhxy.runner run <entry>                                    │
 │    ├─ MaaFramework (maa) Tasker + Resource                                  │
 │    │     Resource.load ← third_party/Maa_MHXY_MG/resource/base(+overlay)    │
-│    │     Tasker.bind(resource, IpcController)                               │
-│    └─ IpcProvider (provider.py, ZeroMQ PAIR, raw BGR8 截图 / 点击 / 启动)     │
+│    │     Tasker.bind(resource, MhxyController)                              │
+│    └─ MhxyController (controller.py, CustomController 子类，进程内回调)      │
 │          ├─ screencap ─► L5Client.shot_bgr() ─ adb forward 19800 ─┐         │
 │          ├─ click/swipe ─► backend: DaemonBackend(L5) 或          │         │
 │          │                 Esp32HidBackend(/api/hid)              │         │
@@ -63,8 +63,8 @@
 | `tools/mhxy/l5.py` | L5 内核帧协议 TCP 客户端、`SHOT` 解码、分辨率切换（`phone-turbo shell`） |
 | `tools/mhxy/backends.py` | 输入后端：`DaemonBackend` / `Esp32HidBackend` / `AutoFallbackBackend` |
 | `tools/mhxy/device.py` | `PhoneDevice`：截屏、点击、滑动、按键、文本、启停 App |
-| `tools/mhxy/provider.py` | MaaFramework IPC Provider v1（ZeroMQ PAIR），可独立 `python -m tools.mhxy.provider` |
-| `tools/mhxy/runner.py` | `MhxySession`（provider 线程 + Maa Resource/Tasker）、`list/run/serve` CLI |
+| `tools/mhxy/controller.py` | `MhxyController(CustomController)`：把 PhoneDevice 的截屏/点击/滑动/按键/文本/启停接入 MaaFramework 正式版 Python binding |
+| `tools/mhxy/runner.py` | `MhxySession`（MhxyController + Maa Resource/Tasker）、`list/run/serve` CLI |
 | `tools/mhxy/control.py` | HTTP 控制服务（`/health /tasks /start /stop /status`）与任务子进程管理 |
 | `voice-daemon/skills.py` | 增加梦幻西游语音意图（开始师门/抓鬼/宝图/帮派签到、进度、停止、打开 App） |
 | `esp32-omni-idf/main/standalone_ai.h`、`main.cpp` | 小胖片上语音触发控制服务、`/api/mhxy` 配置地址 |
@@ -1072,337 +1072,235 @@ git commit -m "feat(mhxy): add PhoneDevice adapter over L5 kernel and input back
 
 ---
 
-### Task 6: IPC Provider（MaaFramework Provider 协议 v1）
+### Task 6: `MhxyController`（MaaFramework `CustomController` 子类）
+
+> 修订 R5：正式版 `MaaFw==5.16.1` 的 Python binding 不含 `IpcController`（仅 MaaFramework main 分支文档存在），使用官方 `CustomController` 子类直接桥接 `PhoneDevice`；不需要 ZeroMQ/pyzmq。
 
 **Files:**
-- Create: `tools/mhxy/provider.py`, `tools/mhxy/tests/test_provider.py`
+- Create: `tools/mhxy/controller.py`, `tools/mhxy/tests/test_controller.py`
+- Modify: `tools/mhxy/requirements.txt`（移除不再使用的 `pyzmq>=26.0` 行）
 
 **Interfaces:**
-- Consumes: `device.uuid`、`device.screencap() -> np.ndarray`、`device.click(x, y)`、`device.swipe(x1, y1, x2, y2, duration)`、`device.click_key(key)`、`device.input_text(text)`、`device.start_app(intent)`、`device.stop_app(intent)`、`device.inactive()`（结构鸭子类型）
-- Produces: `IpcProvider(device, context=None)`，属性 `endpoint: str`、`token: str`、`connection_string: str`（JSON `{"endpoint":"tcp://127.0.0.1:<port>","token":"..."}`）、方法 `serve_forever(poll_ms=100)`、`handle_request(req: dict)`、`close()`；可执行入口 `python -m tools.mhxy.provider --input daemon|esp32|auto [--omni-host H]`（首行 stdout 输出连接串）
-
-协议要点（严格按 MaaFramework 2.5 IPC 控制器文档与 `test/python/test_ipc_controller.py`）：
-- 请求 JSON：`{"_ControlRequest":1,"_req_id":N,"op":"...","args":{...}}`
-- 响应 JSON：`{"_ControlResponse":1,"_resp_id":N,"ok":true,"result":{...}}`
-- 握手 `connect` 校验 `args.version == 1` 且 `args.token == token`；成功回 `{"uuid": device.uuid, "features": "0"}`
-- `screencap` 按顺序发 3 个独立 ZMQ 消息：`{"_ImageHeader":1,"uuid":"frame-N","rows":R,"cols":C,"type":16,"size":R*C*3}` → raw BGR8 字节（`img.tobytes()`）→ 普通响应 `result={"image":"frame-N"}`
-- `features="0"` 时框架使用 `click`、`swipe`、`click_key`；其余 op 不支持时返回 `ok:false, result:{}`，不得崩溃
+- Consumes: `PhoneDevice` 的 `uuid`、`screencap() -> np.ndarray`、`click(x, y)`、`swipe(x1, y1, x2, y2, duration_ms)`、`click_key(key: int)`、`input_text(text)`、`start_app(intent)`、`stop_app(intent)`、`inactive()`
+- Produces: `MhxyController(device)` 继承 `maa.controller.CustomController`；`get_features() -> 0`（`MaaControllerFeatureEnum.Null`，框架因此直接调用 `click/swipe/click_key` 而不是 touch_down/up）；实现 `connect/connected/request_uuid/screencap/click/swipe/touch_down/touch_move/touch_up/click_key/input_text/key_down/key_up/inactive`；所有可能触发的设备异常都在 Python 回调内部捕获并返回 `False`（C 回调边界不能抛异常）；`connect()` 以 `device.ping()`（若存在）或 `device.screencap()` 探测手机可用性
 
 - [ ] **Step 1: 写失败测试**
 
-`tools/mhxy/tests/test_provider.py`:
+`tools/mhxy/tests/test_controller.py`:
 ```python
-import threading
 import unittest
 
 import numpy as np
-import zmq
 
-from tools.mhxy.provider import IpcProvider
+from tools.mhxy.controller import MhxyController
 
 
 class FakeDevice:
-    def __init__(self) -> None:
+    def __init__(self, fail_on: str = "") -> None:
         self.uuid = "fake-device"
         self.frame = np.arange(18, dtype=np.uint8).reshape(2, 3, 3)
+        self.fail_on = fail_on
         self.calls: list[tuple] = []
 
+    def _maybe_fail(self, name: str) -> None:
+        if self.fail_on == name:
+            raise RuntimeError(f"{name} failed")
+
     def screencap(self):
+        self._maybe_fail("screencap")
         return self.frame
 
     def click(self, x, y):
+        self._maybe_fail("click")
         self.calls.append(("click", x, y))
 
-    def swipe(self, x1, y1, x2, y2, duration):
-        self.calls.append(("swipe", x1, y1, x2, y2, duration))
+    def swipe(self, x1, y1, x2, y2, duration_ms):
+        self._maybe_fail("swipe")
+        self.calls.append(("swipe", x1, y1, x2, y2, duration_ms))
 
     def click_key(self, key):
+        self._maybe_fail("click_key")
         self.calls.append(("click_key", key))
 
     def input_text(self, text):
+        self._maybe_fail("input_text")
         self.calls.append(("input_text", text))
 
     def start_app(self, intent):
+        self._maybe_fail("start_app")
         self.calls.append(("start_app", intent))
 
     def stop_app(self, intent):
+        self._maybe_fail("stop_app")
         self.calls.append(("stop_app", intent))
 
     def inactive(self):
+        self._maybe_fail("inactive")
         self.calls.append(("inactive",))
 
 
-class TestIpcProviderProtocol(unittest.TestCase):
-    def setUp(self) -> None:
-        self.dev = FakeDevice()
-        self.provider = IpcProvider(self.dev)
-        self.ctx = zmq.Context.instance()
-        self.peer = self.ctx.socket(zmq.PAIR)
-        self.peer.setsockopt(zmq.LINGER, 0)
-        self.peer.rcvtimeo = 3000
-        self.peer.sndtimeo = 3000
-        self.peer.connect(self.provider.endpoint)
-        self.addCleanup(self.peer.close)
-        self.addCleanup(self.provider.close)
-        self.thread = threading.Thread(target=self.provider.serve_forever, daemon=True)
-        self.thread.start()
-
-    def _request(self, req_id: int, op: str, args: dict) -> dict:
-        self.peer.send_json({"_ControlRequest": 1, "_req_id": req_id, "op": op, "args": args})
-        return self.peer.recv_json()
-
-    def test_handshake_and_operations(self) -> None:
-        resp = self._request(1, "connect", {"version": 1, "token": self.provider.token})
-        self.assertEqual(resp["_resp_id"], 1)
-        self.assertTrue(resp["ok"])
-        self.assertEqual(resp["result"], {"uuid": "fake-device", "features": "0"})
-
-        resp = self._request(2, "click", {"x": 2, "y": 1})
-        self.assertTrue(resp["ok"])
-        self.assertEqual(self.dev.calls[-1], ("click", 2, 1))
-
-        resp = self._request(3, "swipe", {"x1": 1, "y1": 2, "x2": 3, "y2": 4, "duration": 250})
-        self.assertTrue(resp["ok"])
-        self.assertEqual(self.dev.calls[-1], ("swipe", 1, 2, 3, 4, 250))
-
-        resp = self._request(4, "start_app", {"intent": "com.netease.my"})
-        self.assertTrue(resp["ok"])
-        self.assertEqual(self.dev.calls[-1], ("start_app", "com.netease.my"))
-
-        resp = self._request(5, "touch_down", {"contact": 0, "x": 1, "y": 1, "pressure": 1})
-        self.assertFalse(resp["ok"])
-
-    def test_bad_token_rejected(self) -> None:
-        resp = self._request(1, "connect", {"version": 1, "token": "wrong"})
-        self.assertFalse(resp["ok"])
-        self.assertFalse(self.provider.connected)
-
-    def test_screencap_three_messages(self) -> None:
-        self._request(1, "connect", {"version": 1, "token": self.provider.token})
-        self.peer.send_json({"_ControlRequest": 1, "_req_id": 2, "op": "screencap", "args": {}})
-        header = self.peer.recv_json()
-        pixels = self.peer.recv()
-        resp = self.peer.recv_json()
-        self.assertEqual(header["_ImageHeader"], 1)
-        self.assertEqual((header["rows"], header["cols"], header["type"]), (2, 3, 16))
-        self.assertEqual(header["size"], 18)
-        self.assertEqual(pixels, self.dev.frame.tobytes())
-        self.assertTrue(resp["ok"])
-        self.assertEqual(resp["result"]["image"], header["uuid"])
-
-
-class TestWithMaaFwController(unittest.TestCase):
-    def test_maafw_roundtrip(self) -> None:
-        from maa.controller import IpcController
-
+class TestMhxyController(unittest.TestCase):
+    def test_roundtrip_through_maafw(self) -> None:
         dev = FakeDevice()
-        provider = IpcProvider(dev)
-        thread = threading.Thread(target=provider.serve_forever, daemon=True)
-        thread.start()
-        self.addCleanup(provider.close)
-        ctrl = IpcController(provider.connection_string)
+        ctrl = MhxyController(dev)
+        self.assertEqual(ctrl.get_features(), 0)
         self.assertTrue(ctrl.post_connection().wait().succeeded)
-        ctrl.set_screenshot_use_raw_size(True)
-        img = ctrl.post_screencap().get(wait=True)
-        np.testing.assert_array_equal(img, dev.frame)
+        self.assertEqual(ctrl.uuid, "fake-device")
+        job = ctrl.post_screencap().wait()
+        self.assertTrue(job.succeeded)
+        np.testing.assert_array_equal(job.get(), dev.frame)
         self.assertTrue(ctrl.post_click(2, 1).wait().succeeded)
-        self.assertEqual(dev.calls[-1], ("click", 2, 1))
+        self.assertTrue(ctrl.post_swipe(1, 2, 3, 4, 250).wait().succeeded)
+        self.assertTrue(ctrl.post_click_key(4).wait().succeeded)
+        self.assertTrue(ctrl.post_input_text("你好").wait().succeeded)
+        self.assertTrue(ctrl.post_start_app("com.netease.my").wait().succeeded)
+        self.assertTrue(ctrl.post_stop_app("com.netease.my").wait().succeeded)
+        self.assertEqual(
+            dev.calls,
+            [
+                ("click", 2, 1),
+                ("swipe", 1, 2, 3, 4, 250),
+                ("click_key", 4),
+                ("input_text", "你好"),
+                ("start_app", "com.netease.my"),
+                ("stop_app", "com.netease.my"),
+            ],
+        )
 
+    def test_unsupported_touch_and_key_down_return_false(self) -> None:
+        ctrl = MhxyController(FakeDevice())
+        self.assertFalse(ctrl.touch_down(0, 1, 1, 1))
+        self.assertFalse(ctrl.touch_move(0, 1, 1, 1))
+        self.assertFalse(ctrl.touch_up(0))
+        self.assertFalse(ctrl.key_down(65))
+        self.assertFalse(ctrl.key_up(65))
 
-if __name__ == "__main__":
-    unittest.main()
+    def test_device_exception_fails_job_without_crashing(self) -> None:
+        dev = FakeDevice(fail_on="click")
+        ctrl = MhxyController(dev)
+        self.assertTrue(ctrl.post_connection().wait().succeeded)
+        self.assertFalse(ctrl.post_click(1, 2).wait().succeeded)
+        self.assertTrue(ctrl.post_click(1, 2).failed)
 ```
 
 - [ ] **Step 2: 运行测试确认失败**
 
-Run: `tools/mhxy/.venv/bin/python -m unittest tools.mhxy.tests.test_provider -v`
-Expected: FAIL（`No module named 'tools.mhxy.provider'`）
+Run: `tools/mhxy/.venv/bin/python -m unittest tools.mhxy.tests.test_controller -v`
+Expected: FAIL（`No module named 'tools.mhxy.controller'`）
 
-- [ ] **Step 3: 实现 `provider.py`**
+- [ ] **Step 3: 实现 `controller.py`，并移除 `requirements.txt` 的 pyzmq 行**
 
-`tools/mhxy/provider.py`:
+`tools/mhxy/controller.py`:
 ```python
 from __future__ import annotations
 
-import argparse
-import json
-import secrets
 import sys
-import threading
 
 import numpy as np
-import zmq
+from maa.controller import CustomController
+
+from tools.mhxy.device import PhoneDevice
 
 
-class IpcProvider:
-    FEATURES = "0"
-
-    def __init__(self, device, context: zmq.Context | None = None) -> None:
+class MhxyController(CustomController):
+    def __init__(self, device: PhoneDevice) -> None:
         self.device = device
-        self.ctx = context or zmq.Context.instance()
-        self.sock = self.ctx.socket(zmq.PAIR)
-        self.sock.setsockopt(zmq.LINGER, 0)
-        self.sock.bind("tcp://127.0.0.1:*")
-        self.endpoint = self.sock.getsockopt_string(zmq.LAST_ENDPOINT)
-        self.token = secrets.token_urlsafe(16)
-        self.connected = False
-        self._frame_seq = 0
-        self._stop = threading.Event()
+        super().__init__()
 
-    @property
-    def connection_string(self) -> str:
-        return json.dumps({"endpoint": self.endpoint, "token": self.token})
+    def get_features(self) -> int:
+        return 0
 
-    def close(self) -> None:
-        self._stop.set()
+    def _guard(self, name: str, fn, *args) -> bool:
         try:
-            self.sock.close(0)
-        except Exception:
-            pass
-
-    def _reply(self, req_id, ok: bool, result: dict | None = None) -> None:
-        self.sock.send_json(
-            {"_ControlResponse": 1, "_resp_id": req_id, "ok": bool(ok), "result": result or {}}
-        )
-
-    def handle_request(self, req: dict) -> None:
-        req_id = req.get("_req_id")
-        op = req.get("op", "")
-        args = req.get("args") or {}
-        try:
-            if op == "connect":
-                ok = args.get("version") == 1 and args.get("token") == self.token
-                if ok:
-                    self.connected = True
-                    self._reply(req_id, True, {"uuid": self.device.uuid, "features": self.FEATURES})
-                else:
-                    self._reply(req_id, False, {})
-                return
-            if not self.connected:
-                self._reply(req_id, False, {})
-                return
-            if op == "screencap":
-                img = np.ascontiguousarray(self.device.screencap(), dtype=np.uint8)
-                if img.ndim != 3 or img.shape[2] != 3:
-                    raise ValueError(f"截图必须是 BGR 三通道: {img.shape}")
-                rows, cols = int(img.shape[0]), int(img.shape[1])
-                self._frame_seq += 1
-                frame_uuid = f"frame-{self._frame_seq}"
-                payload = img.tobytes()
-                self.sock.send_json(
-                    {
-                        "_ImageHeader": 1,
-                        "uuid": frame_uuid,
-                        "rows": rows,
-                        "cols": cols,
-                        "type": 16,
-                        "size": len(payload),
-                    }
-                )
-                self.sock.send(payload)
-                self._reply(req_id, True, {"image": frame_uuid})
-            elif op == "click":
-                self.device.click(int(args["x"]), int(args["y"]))
-                self._reply(req_id, True, {})
-            elif op == "swipe":
-                self.device.swipe(
-                    int(args["x1"]), int(args["y1"]), int(args["x2"]), int(args["y2"]), int(args["duration"])
-                )
-                self._reply(req_id, True, {})
-            elif op == "click_key":
-                self.device.click_key(int(args["key"]))
-                self._reply(req_id, True, {})
-            elif op == "input_text":
-                self.device.input_text(str(args["text"]))
-                self._reply(req_id, True, {})
-            elif op == "start_app":
-                self.device.start_app(str(args["intent"]))
-                self._reply(req_id, True, {})
-            elif op == "stop_app":
-                self.device.stop_app(str(args["intent"]))
-                self._reply(req_id, True, {})
-            elif op == "inactive":
-                self.device.inactive()
-                self._reply(req_id, True, {})
-            else:
-                self._reply(req_id, False, {})
+            fn(*args)
+            return True
         except Exception as e:
-            print(f"[provider] op={op} error: {e}", file=sys.stderr)
-            try:
-                self._reply(req_id, False, {})
-            except Exception:
-                pass
+            print(f"[mhxy-controller] {name} failed: {e}", file=sys.stderr)
+            return False
 
-    def serve_forever(self, poll_ms: int = 100) -> None:
-        poller = zmq.Poller()
-        poller.register(self.sock, zmq.POLLIN)
-        while not self._stop.is_set():
-            try:
-                events = dict(poller.poll(poll_ms))
-            except zmq.ZMQError:
-                break
-            if self.sock in events:
-                try:
-                    req = self.sock.recv_json()
-                except Exception as e:
-                    print(f"[provider] recv error: {e}", file=sys.stderr)
-                    continue
-                self.handle_request(req)
+    def connect(self) -> bool:
+        try:
+            self.device.screencap()
+            return True
+        except Exception as e:
+            print(f"[mhxy-controller] connect failed: {e}", file=sys.stderr)
+            return False
 
+    def connected(self) -> bool:
+        return True
 
-def main(argv: list[str] | None = None) -> int:
-    from tools.mhxy.backends import AutoFallbackBackend, DaemonBackend, Esp32HidBackend
-    from tools.mhxy.config import default_omni_host
-    from tools.mhxy.device import PhoneDevice
-    from tools.mhxy.l5 import L5Client, ensure_phone_ready
+    def request_uuid(self) -> str:
+        return self.device.uuid
 
-    parser = argparse.ArgumentParser(prog="python -m tools.mhxy.provider")
-    parser.add_argument("--input", choices=("daemon", "esp32", "auto"), default="daemon")
-    parser.add_argument("--omni-host", default="")
-    args = parser.parse_args(argv)
+    def start_app(self, intent: str) -> bool:
+        return self._guard("start_app", self.device.start_app, intent)
 
-    ensure_phone_ready()
-    l5 = L5Client()
-    daemon = DaemonBackend(l5)
-    esp = Esp32HidBackend(args.omni_host or default_omni_host())
-    if args.input == "daemon":
-        backend = daemon
-    elif args.input == "esp32":
-        backend = esp
-    else:
-        backend = AutoFallbackBackend(daemon, esp)
-    provider = IpcProvider(PhoneDevice(l5, backend))
-    print(provider.connection_string, flush=True)
-    provider.serve_forever()
-    return 0
+    def stop_app(self, intent: str) -> bool:
+        return self._guard("stop_app", self.device.stop_app, intent)
 
+    def screencap(self) -> np.ndarray:
+        return self.device.screencap()
 
-if __name__ == "__main__":
-    raise SystemExit(main())
+    def click(self, x: int, y: int) -> bool:
+        return self._guard("click", self.device.click, int(x), int(y))
+
+    def swipe(self, x1: int, y1: int, x2: int, y2: int, duration: int) -> bool:
+        return self._guard("swipe", self.device.swipe, int(x1), int(y1), int(x2), int(y2), int(duration))
+
+    def touch_down(self, contact: int, x: int, y: int, pressure: int) -> bool:
+        return False
+
+    def touch_move(self, contact: int, x: int, y: int, pressure: int) -> bool:
+        return False
+
+    def touch_up(self, contact: int) -> bool:
+        return False
+
+    def click_key(self, keycode: int) -> bool:
+        return self._guard("click_key", self.device.click_key, int(keycode))
+
+    def input_text(self, text: str) -> bool:
+        return self._guard("input_text", self.device.input_text, text)
+
+    def key_down(self, keycode: int) -> bool:
+        return False
+
+    def key_up(self, keycode: int) -> bool:
+        return False
+
+    def inactive(self) -> bool:
+        return self._guard("inactive", self.device.inactive)
+```
+
+`tools/mhxy/requirements.txt` 改为：
+```text
+MaaFw==5.16.1
+opencv-python-headless>=4.10
+numpy>=1.26
 ```
 
 - [ ] **Step 4: 运行测试确认通过**
 
-Run: `tools/mhxy/.venv/bin/python -m unittest tools.mhxy.tests.test_provider -v`
-Expected: 4 tests PASS（含真实 `maa.controller.IpcController` 往返）
+Run: `tools/mhxy/.venv/bin/python -m unittest tools.mhxy.tests.test_controller -v`
+Expected: 3 tests PASS（真实 `maa.controller.CustomController` 往返、features=0、异常返回 False）
 
 - [ ] **Step 5: 提交**
 
 ```bash
-git add tools/mhxy/provider.py tools/mhxy/tests/test_provider.py
-git commit -m "feat(mhxy): implement MaaFramework IPC provider v1 over ZeroMQ for L5/ESP32"
+git add tools/mhxy/controller.py tools/mhxy/tests/test_controller.py tools/mhxy/requirements.txt
+git commit -m "feat(mhxy): add CustomController bridge for phone L5/ESP32 hardware"
 ```
 
 ---
 
-### Task 7: Runner（MaaFramework Tasker + CLI `list/run/serve`）
+### Task 7: Runner（MaaFramework Tasker + MhxyController + CLI `list/run/serve`）
 
 **Files:**
 - Create: `tools/mhxy/runner.py`, `tools/mhxy/tests/test_runner.py`
 
 **Interfaces:**
-- Consumes: `config`、`tasks.resolve_task/load_tasks`、`l5`、`backends`、`device.PhoneDevice`、`provider.IpcProvider`、`maa.controller.IpcController`、`maa.resource.Resource`、`maa.tasker.Tasker`
-- Produces: `SERVER_PATHS: dict[str, list[str]]`、`resource_paths(repo_dir, server) -> list[Path]`、`MhxySession(repo_dir, *, server="官方混服", input_mode="daemon", omni_host="", screen_mode=True, phone_bin=None, l5=None, backend=None, device=None, provider=None)` 方法 `open()`、`run(entry, timeout=None) -> dict`、`close()`（支持 `with`）、`main(argv) -> int`；CLI：`python -m tools.mhxy.runner list --repo ...`、`run <task> [--repo --server --input --omni-host --no-screen --timeout]`、`serve [--repo --host --port --server --input]`
+- Consumes: `config`、`tasks.resolve_task/load_tasks`、`l5`、`backends`、`device.PhoneDevice`、`controller.MhxyController`、`maa.resource.Resource`、`maa.tasker.Tasker`
+- Produces: `SERVER_PATHS: dict[str, list[str]]`、`resource_paths(repo_dir, server) -> list[Path]`、`MhxySession(repo_dir, *, server="官方混服", input_mode="daemon", omni_host="", screen_mode=True, phone_bin=None, l5=None, backend=None, device=None, controller=None)` 方法 `open()`、`run(entry, timeout=None) -> dict`、`close()`（支持 `with`）、`main(argv) -> int`；CLI：`python -m tools.mhxy.runner list --repo ...`、`run <task> [--repo --server --input --omni-host --no-screen --timeout]`、`serve [--repo --host --port --server --input]`
 
 - [ ] **Step 1: 写失败测试**
 
@@ -1539,7 +1437,7 @@ class MhxySession:
         l5=None,
         backend=None,
         device=None,
-        provider=None,
+        controller=None,
     ) -> None:
         self.repo_dir = Path(repo_dir)
         self.server = server
@@ -1550,19 +1448,18 @@ class MhxySession:
         self._l5 = l5
         self._backend = backend
         self._device = device
-        self._provider = provider
+        self._controller = controller
         self.controller = None
         self.resource = None
         self.tasker = None
-        self._provider_thread: threading.Thread | None = None
         self._screen_set = False
 
     def open(self) -> "MhxySession":
         from tools.mhxy.backends import AutoFallbackBackend, DaemonBackend, Esp32HidBackend
         from tools.mhxy.config import default_omni_host
+        from tools.mhxy.controller import MhxyController
         from tools.mhxy.device import PhoneDevice
         from tools.mhxy.l5 import L5Client, ensure_phone_ready, set_screen_mode
-        from tools.mhxy.provider import IpcProvider
 
         ensure_phone_ready()
         if self.screen_mode:
@@ -1582,20 +1479,13 @@ class MhxySession:
                     "auto": AutoFallbackBackend(daemon, esp),
                 }[self.input_mode]
             device = self._device or PhoneDevice(l5, backend, phone_bin=self.phone_bin)
-            provider = self._provider or IpcProvider(device)
-            self._provider = provider
-            self._provider_thread = threading.Thread(
-                target=provider.serve_forever, daemon=True, name="mhxy-ipc-provider"
-            )
-            self._provider_thread.start()
 
-            from maa.controller import IpcController
             from maa.resource import Resource
             from maa.tasker import Tasker
 
-            controller = IpcController(provider.connection_string)
+            controller = self._controller or MhxyController(device)
             if not controller.post_connection().wait().succeeded:
-                raise RuntimeError("IpcController 连接 Provider 握手失败")
+                raise RuntimeError("MhxyController 连接手机失败")
             controller.set_screenshot_use_raw_size(True)
             self.controller = controller
 
@@ -1636,13 +1526,6 @@ class MhxySession:
                 except Exception:
                     pass
         finally:
-            if self._provider is not None:
-                try:
-                    self._provider.close()
-                except Exception:
-                    pass
-            if self._provider_thread is not None:
-                self._provider_thread.join(timeout=1.0)
             if self._screen_set:
                 try:
                     from tools.mhxy.l5 import reset_screen_mode
@@ -1725,7 +1608,7 @@ if __name__ == "__main__":
 - [ ] **Step 4: 运行测试确认通过**
 
 Run: `tools/mhxy/.venv/bin/python -m unittest tools.mhxy.tests.test_runner -v`
-Expected: 4 tests PASS（含真实 `resource/base + resource/NeteaseServer` 加载）
+Expected: 4 tests PASS（含真实 `resource/base + resource/NeteaseServer` 加载；CustomController 往返已在 Task 6 测试）
 
 - [ ] **Step 5: 干跑检查（无需游戏真实操作）**
 
@@ -1735,7 +1618,7 @@ phone-turbo shell "wm size 720x1280; wm density 240"
 tools/mhxy/.venv/bin/python -m tools.mhxy.runner run start --timeout 60
 phone-turbo shell "wm size reset; wm density reset"
 ```
-Expected: `list` 输出任务 JSON（至少含 `师门任务→shimen_renwu`）；`run start` 会把游戏拉起后正常初始化 Tasker（若手机尚未安装 `com.netease.my`，这一步只验证 Provider/资源加载成功并报启动失败，不视为验收通过）。
+Expected: `list` 输出任务 JSON（至少含 `师门任务→shimen_renwu`）；`run start` 会初始化 MhxyController + Tasker 并尝试拉起游戏（若手机尚未安装 `com.netease.my`，这一步只验证控制器/资源加载成功并报启动失败，不视为验收通过）。
 
 - [ ] **Step 6: 提交**
 
@@ -2436,7 +2319,7 @@ mhxy-serve:
 ```markdown
 ## 4.1 梦幻西游手游自动化（方案 B：MaaFramework + L5 内核 + ESP32）
 
-- 架构：Mac 上 `MaaFramework` 加载 `Maa_MHXY_MG` 的图像识别任务流水线；自研 `IpcProvider`（ZeroMQ PAIR）把截屏/点击/启停桥接到手机 L5 内核（`SHOT\t0\t95` 1280×720、`TAP/SWIPE/KEY/TEXT`），可选 `--input esp32|auto` 走 ESP32 `/api/hid` 物理触控，`--input daemon`（默认）走 L5 高速注入。
+- 架构：Mac 上 `MaaFramework` 加载 `Maa_MHXY_MG` 的图像识别任务流水线；自研 `MhxyController`（`CustomController` 子类）把截屏/点击/启停桥接到手机 L5 内核（`SHOT\t0\t95` 1280×720、`TAP/SWIPE/KEY/TEXT`），可选 `--input esp32|auto` 走 ESP32 `/api/hid` 物理触控，`--input daemon`（默认）走 L5 高速注入。
 - 准备：梦幻西游手游官服（`com.netease.my`）已安装并登录；资源仓库 `third_party/Maa_MHXY_MG` 已克隆（`make mhxy-setup`）。自动化期间 `wm size 720x1280; wm density 240` 切成 16:9，退出自动恢复。
 - 常用命令：
   - `make mhxy-setup` / `make mhxy-test`
