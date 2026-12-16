@@ -261,6 +261,38 @@ static std::string buildStatusJson() {
   return j;
 }
 
+static bool mhxyHttpGet(const std::string& path, std::string& out) {
+  if (!gWifi.connected) return false;
+  std::string base = gNvs.getString("mhxy_base", "");
+  if (base.empty()) return false;
+  while (!base.empty() && base.back() == '/') base.pop_back();
+  std::string url = base + path;
+  esp_http_client_config_t cfg = {};
+  cfg.url = url.c_str();
+  cfg.timeout_ms = 4000;
+  cfg.method = HTTP_METHOD_GET;
+  esp_http_client_handle_t cli = esp_http_client_init(&cfg);
+  if (!cli) return false;
+  bool ok = false;
+  if (esp_http_client_open(cli, 0) == ESP_OK) {
+    esp_http_client_fetch_headers(cli);
+    int status = esp_http_client_get_status_code(cli);
+    char buf[768];
+    int total = 0;
+    while (total < (int)sizeof(buf) - 1) {
+      int r = esp_http_client_read(cli, buf + total, (int)sizeof(buf) - 1 - total);
+      if (r <= 0) break;
+      total += r;
+    }
+    buf[total] = 0;
+    out.assign(buf, total);
+    ok = (status >= 200 && status < 300);
+  }
+  esp_http_client_close(cli);
+  esp_http_client_cleanup(cli);
+  return ok;
+}
+
 static LocalSkillCallbacks makeSkillCallbacks() {
   LocalSkillCallbacks cb;
   cb.showOled = [](const std::string& emo, const std::string& title, const std::string& body) {
@@ -338,6 +370,9 @@ static LocalSkillCallbacks makeSkillCallbacks() {
     int c = gBleDouyinCount;
     gBleDouyinRunning = false;
     return c;
+  };
+  cb.mhxyRequest = [](const std::string& path, std::string& response) -> bool {
+    return mhxyHttpGet(path, response);
   };
   return cb;
 }
@@ -697,6 +732,17 @@ static esp_err_t hHid(httpd_req_t* req) {
                   + ",\"action\":\"" + act + "\",\"last_rc\":" + std::to_string(gBleHid.lastNotifyRc) + "}");
 }
 
+static esp_err_t hMhxy(httpd_req_t* req) {
+  touchActivity();
+  std::string base = getQueryParam(req, "base", "");
+  if (!base.empty()) {
+    while (!base.empty() && base.back() == '/') base.pop_back();
+    gNvs.putString("mhxy_base", base);
+  }
+  std::string cur = gNvs.getString("mhxy_base", "");
+  return sendJson(req, 200, "{\"ok\":true,\"base\":\"" + WifiPortalManager::escJson(cur) + "\"}");
+}
+
 static esp_err_t hWifi(httpd_req_t* req) {
   touchActivity();
   std::string act = getQueryParam(req, "action", "list");
@@ -983,6 +1029,7 @@ static void startHttpServer() {
   reg("/api/audio/loopback", HTTP_GET, hLoopback);
   reg("/api/events", HTTP_GET, hEvents);
   reg("/api/hid", HTTP_GET, hHid);
+  reg("/api/mhxy", HTTP_GET, hMhxy);
   reg("/api/wifi", HTTP_GET, hWifi);
   reg("/api/ai", HTTP_GET, hAi);
   reg("/api/ai", HTTP_POST, hAi);

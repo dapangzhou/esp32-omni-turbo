@@ -64,6 +64,7 @@ struct LocalSkillCallbacks {
   std::function<bool()> isBleConnected;
   std::function<bool(const std::string& act)> hidAction;
   std::function<int(bool start, int minutes)> toggleAutoDouyin;
+  std::function<bool(const std::string& path, std::string& response)> mhxyRequest;
 };
 
 class StandaloneAiEngine {
@@ -478,6 +479,39 @@ class StandaloneAiEngine {
       emo = "laughing"; title = mentionDouyin ? "蓝牙刷抖音" : "蓝牙自动翻页";
       reply = "好的，已开始通过蓝牙" + std::string(mentionDouyin ? "自动刷抖音" : "自动翻页") + "，定时"
           + std::to_string(mins) + "分钟，仅浏览不点赞。";
+      return true;
+    }
+    // 8.5 梦幻西游手游自动化（电脑端 MaaFramework 控制服务）
+    if (hasAny(text, {"停止自动任务", "停止梦幻任务", "停止挂机", "停止师门", "停止抓鬼", "停止任务"})) {
+      std::string resp;
+      bool ok = cb.mhxyRequest && cb.mhxyRequest("/stop", resp);
+      emo = ok ? "relaxed" : "confused";
+      title = ok ? "已停止梦幻任务" : "控制服务未连接";
+      reply = ok ? "好的，已停止梦幻西游自动任务。" : "未连上电脑自动化服务，请确认电脑端控制服务已启动。";
+      return true;
+    }
+    {
+      const char* taskPath = nullptr;
+      const char* taskLabel = nullptr;
+      if (text.find("师门") != std::string::npos) { taskPath = "/start?task=shimen_renwu"; taskLabel = "师门任务"; }
+      else if (text.find("抓鬼") != std::string::npos || text.find("捉鬼") != std::string::npos) { taskPath = "/start?task=zhuogui_hundui"; taskLabel = "捉鬼任务"; }
+      else if (text.find("宝图") != std::string::npos) { taskPath = "/start?task=baotu_renwu"; taskLabel = "宝图任务"; }
+      else if (text.find("帮派签到") != std::string::npos) { taskPath = "/start?task=bangpai_qiandao"; taskLabel = "帮派签到"; }
+      if (taskPath && hasAny(text, {"开始", "自动", "脚本", "挂机", "运行"})) {
+        std::string resp;
+        bool ok = cb.mhxyRequest && cb.mhxyRequest(taskPath, resp);
+        emo = ok ? "laughing" : "confused";
+        title = ok ? "梦幻自动任务" : "控制服务未连接";
+        reply = ok ? (std::string("好的，已开始自动") + taskLabel + "。") : "未连上电脑自动化服务，请确认电脑端控制服务已启动。";
+        return true;
+      }
+    }
+    if (hasAny(text, {"任务进度", "梦幻进度", "挂机进度"})) {
+      std::string resp;
+      bool ok = cb.mhxyRequest && cb.mhxyRequest("/status", resp);
+      emo = ok ? "cool" : "confused";
+      title = ok ? "任务状态" : "控制服务未连接";
+      reply = ok ? (resp.find("\"running\"") != std::string::npos ? "梦幻西游自动任务正在运行中。" : "当前没有正在运行的自动任务。") : "未连上电脑自动化服务。";
       return true;
     }
     if (hasAny(text, {"返回桌面", "回到桌面", "回主页", "回到主页", "手机主页"})) {
