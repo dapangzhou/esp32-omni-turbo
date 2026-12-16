@@ -45,8 +45,16 @@ class TestRunnerHelpers(unittest.TestCase):
         with self.assertRaises(ValueError):
             resource_paths(repo, "不存在")
 
+    def test_resource_paths_native_adds_notch_overlay(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            notch = repo / "resource" / "notch"
+            notch.mkdir(parents=True)
+            self.assertIn(notch, resource_paths(repo, "官方混服", native_view=True))
+            self.assertNotIn(notch, resource_paths(repo, "官方混服", native_view=False))
+
     def test_session_run_with_fake_tasker(self) -> None:
-        sess = MhxySession(Path("/tmp/mhxy"), screen_mode=False)
+        sess = MhxySession(Path("/tmp/mhxy"))
         sess.tasker = FakeTasker()
         res = sess.run("shimen_renwu")
         self.assertEqual(res, {"ok": True, "entry": "shimen_renwu", "status": "succeeded"})
@@ -54,7 +62,7 @@ class TestRunnerHelpers(unittest.TestCase):
         self.assertTrue(sess.tasker.stop_called)
 
     def test_session_start_task_and_stop_task(self) -> None:
-        sess = MhxySession(Path("/tmp/mhxy"), screen_mode=False)
+        sess = MhxySession(Path("/tmp/mhxy"))
         sess.tasker = FakeTasker()
         job = sess.start_task("shimen_renwu")
         self.assertTrue(job.done)
@@ -132,7 +140,7 @@ class TestRunnerHelpers(unittest.TestCase):
                 return self.job
 
         tasker = TimeoutTasker()
-        sess = MhxySession(Path("/tmp/mhxy"), screen_mode=False)
+        sess = MhxySession(Path("/tmp/mhxy"))
         sess.tasker = tasker
         res = sess.run("shimen_renwu", timeout=0.05)
         self.assertEqual(res, {"ok": False, "entry": "shimen_renwu", "status": "timeout"})

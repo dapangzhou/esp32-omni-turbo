@@ -118,27 +118,3 @@ class L5Client:
         safe = content.replace("\t", " ").replace("\n", " ")
         return self.call_json("TEXT\t" + safe, timeout=8.0)
 
-
-def _default_shell_runner(cmd: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run([phone_turbo_bin(), "shell", cmd], capture_output=True, text=True, timeout=15.0)
-
-
-def ensure_phone_ready(runner: Callable[[list[str]], subprocess.CompletedProcess[str]] | None = None) -> None:
-    run = runner or (lambda args: subprocess.run(args, capture_output=True, text=True, timeout=15.0))
-    res = run([phone_turbo_bin(), "status"])
-    if res.returncode != 0:
-        raise L5Error(f"phone-turbo status 失败: {res.stderr.strip()[:200]}")
-
-
-def set_screen_mode(width: int = 720, height: int = 1280, density: int = 240, shell_runner=None) -> None:
-    run = shell_runner or _default_shell_runner
-    res = run(f"wm size {width}x{height}; wm density {density}")
-    if res.returncode != 0:
-        raise L5Error(f"切换 16:9 分辨率失败: {res.stderr.strip()[:200]}")
-
-
-def reset_screen_mode(shell_runner=None) -> None:
-    run = shell_runner or _default_shell_runner
-    res = run("wm size reset; wm density reset")
-    if res.returncode != 0:
-        raise L5Error(f"恢复分辨率失败: {res.stderr.strip()[:200]}")

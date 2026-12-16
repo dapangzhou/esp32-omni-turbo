@@ -7,7 +7,7 @@ import sys
 import time
 from pathlib import Path
 
-from tools.mhxy.config import DEFAULT_CONTROL_PORT, DEFAULT_SCREEN, mhxy_repo_dir, phone_turbo_bin
+from tools.mhxy.config import DEFAULT_CONTROL_PORT, mhxy_repo_dir, phone_turbo_bin
 from tools.mhxy.tasks import load_tasks, resolve_task
 
 POLL_INTERVAL = 0.01
@@ -20,10 +20,15 @@ SERVER_PATHS = {
 }
 
 
-def resource_paths(repo_dir: Path, server: str) -> list[Path]:
+def resource_paths(repo_dir: Path, server: str, native_view: bool = False) -> list[Path]:
     if server not in SERVER_PATHS:
         raise ValueError(f"未知区服资源: {server}")
-    return [Path(repo_dir) / rel for rel in SERVER_PATHS[server]]
+    paths = [Path(repo_dir) / rel for rel in SERVER_PATHS[server]]
+    if native_view:
+        notch = Path(repo_dir) / "resource" / "notch"
+        if notch.exists() and notch not in paths:
+            paths.append(notch)
+    return paths
 
 
 class MhxySession:
@@ -34,7 +39,7 @@ class MhxySession:
         server: str = "官方混服",
         input_mode: str = "daemon",
         omni_host: str = "",
-        screen_mode: bool = True,
+        native_view: bool = True,
         phone_bin: str | None = None,
         l5=None,
         backend=None,
@@ -45,7 +50,7 @@ class MhxySession:
         self.server = server
         self.input_mode = input_mode
         self.omni_host = omni_host
-        self.screen_mode = screen_mode
+        self.native_view = native_view
         self.phone_bin = phone_bin or phone_turbo_bin()
         self._l5 = l5
         self._backend = backend
@@ -54,7 +59,6 @@ class MhxySession:
         self.controller = None
         self.resource = None
         self.tasker = None
-        self._screen_set = False
         self._l5_client = None
 
     def open(self) -> "MhxySession":
@@ -62,13 +66,10 @@ class MhxySession:
         from tools.mhxy.config import default_omni_host
         from tools.mhxy.controller import MhxyController
         from tools.mhxy.device import PhoneDevice
-        from tools.mhxy.l5 import L5Client, ensure_phone_ready, set_screen_mode
+        from tools.mhxy.l5 import L5Client, ensure_phone_ready
+        from tools.mhxy.native_view import NativeViewAdapter
 
         ensure_phone_ready()
-        if self.screen_mode:
-            w, h, d = DEFAULT_SCREEN
-            set_screen_mode(w, h, d)
-            self._screen_set = True
         try:
             if self._l5 is None:
                 l5 = L5Client()
@@ -86,6 +87,8 @@ class MhxySession:
                     "auto": AutoFallbackBackend(daemon, esp),
                 }[self.input_mode]
             device = self._device or PhoneDevice(l5, backend, phone_bin=self.phone_bin)
+            if self.native_view:
+                device = NativeViewAdapter(device)
 
             from maa.resource import Resource
             from maa.tasker import Tasker
@@ -96,7 +99,7 @@ class MhxySession:
             self.controller = controller
 
             resource = Resource()
-            for p in resource_paths(self.repo_dir, self.server):
+            for p in resource_paths(self.repo_dir, self.server, native_view=self.native_view):
                 if not resource.post_bundle(p).wait().succeeded:
                     raise RuntimeError(f"加载 Maa 资源失败: {p}")
             self.resource = resource
@@ -149,14 +152,6 @@ class MhxySession:
                 except Exception:
                     pass
                 self._l5_client = None
-            if self._screen_set:
-                try:
-                    from tools.mhxy.l5 import reset_screen_mode
-
-                    reset_screen_mode()
-                except Exception:
-                    pass
-                self._screen_set = False
 
     def __enter__(self) -> "MhxySession":
         return self.open()
@@ -190,7 +185,6 @@ def build_parser() -> argparse.ArgumentParser:
     pr.add_argument("--server", choices=tuple(SERVER_PATHS), default="官方混服")
     pr.add_argument("--input", choices=("daemon", "esp32", "auto"), default="daemon")
     pr.add_argument("--omni-host", default="")
-    pr.add_argument("--no-screen", action="store_true")
     pr.add_argument("--timeout", type=float, default=0.0)
     ps = sub.add_parser("serve")
     ps.add_argument("--repo", default=str(mhxy_repo_dir()))
@@ -224,7 +218,7 @@ def main(argv: list[str] | None = None) -> int:
                 server=args.server,
                 input_mode=args.input,
                 omni_host=args.omni_host,
-                screen_mode=not args.no_screen,
+                native_view=True,
             ),
             entry,
             args.timeout or None,

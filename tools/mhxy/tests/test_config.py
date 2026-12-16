@@ -11,7 +11,6 @@ class TestConfig(unittest.TestCase):
     def test_defaults(self) -> None:
         self.assertEqual(config.DEFAULT_L5_PORT, 19800)
         self.assertEqual(config.DEFAULT_CONTROL_PORT, 19850)
-        self.assertEqual(config.DEFAULT_SCREEN, (720, 1280, 240))
         self.assertTrue((config.REPO_ROOT / "Makefile").exists())
         self.assertTrue((config.REPO_ROOT / "tools").is_dir())
 

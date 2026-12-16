@@ -7,7 +7,6 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_L5_HOST = "127.0.0.1"
 DEFAULT_L5_PORT = 19800
 DEFAULT_CONTROL_PORT = 19850
-DEFAULT_SCREEN = (720, 1280, 240)  # natural 竖屏 720x1280，游戏横屏后为 16:9 1280x720
 
 
 def phone_turbo_bin() -> str:
