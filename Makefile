@@ -48,10 +48,10 @@ mhxy-setup:
 	@echo "[OK] mhxy 环境就绪（MaaFw + Maa_MHXY_MG）"
 
 mhxy-test:
-	@$(MHXY_PY) -m unittest discover -s tools/mhxy/tests -t . -v
+	@"$(MHXY_PY)" -m unittest discover -s tools/mhxy/tests -t . -v
 
 mhxy-run:
-	@$(MHXY_PY) -m tools.mhxy.runner run "$(TASK)" $(ARGS)
+	@"$(MHXY_PY)" -m tools.mhxy.runner run "$(TASK)" $(ARGS)
 
 mhxy-serve:
-	@$(MHXY_PY) -m tools.mhxy.runner serve --host $(MHXY_HOST) --port 19850
+	@"$(MHXY_PY)" -m tools.mhxy.runner serve --host $(MHXY_HOST) --port 19850
