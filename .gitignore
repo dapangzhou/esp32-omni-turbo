@@ -37,3 +37,8 @@ __pycache__/
 *.key
 *.pem
 *.secret
+
+# mhxy 工具（MaaFramework 桥接）本地环境与日志
+tools/mhxy/.venv/
+tools/mhxy/logs/
+third_party/
