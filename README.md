@@ -136,6 +136,17 @@ phone-turbo mcp
 | `esp32_omni_lamp` | 控制 GPIO18 外接灯/继电器开关与 PWM 亮度 |
 | `esp32_omni_selftest` | 一键全硬件自检（I2C 扫表/OLED/RGB/喇叭/麦克风/台灯） |
 
+## 4.1 梦幻西游手游自动化（方案 B：MaaFramework + L5 内核 + ESP32）
+
+- 架构：Mac 上 `MaaFramework` 加载 `Maa_MHXY_MG` 的图像识别任务流水线；自研 `MhxyController`（`CustomController` 子类）把截屏/点击/启停桥接到手机 L5 内核（`SHOT\t0\t95` 1280×720、`TAP/SWIPE/KEY/TEXT`），可选 `--input esp32|auto` 走 ESP32 `/api/hid` 物理触控，`--input daemon`（默认）走 L5 高速注入。
+- 准备：梦幻西游手游官服（`com.netease.my`）已安装并登录；资源仓库 `third_party/Maa_MHXY_MG` 已克隆（`make mhxy-setup`）。自动化期间 `wm size 720x1280; wm density 240` 切成 16:9，退出自动恢复。
+- 常用命令：
+  - `make mhxy-setup` / `make mhxy-test`
+  - `make mhxy-run TASK=shimen_renwu`（任务名或中文名均可，`list` 查看全部）
+  - `make mhxy-serve` 后在手机端或 voice-daemon 调用 `http://<MacIP>:19850/start?task=shimen_renwu`、`/stop`、`/status`、`/tasks`
+  - voice-daemon：说“开始师门任务 / 开始抓鬼 / 任务进度 / 停止任务”；ESP32 小胖：`curl "http://<ESP32>:80/api/mhxy?base=http://<MacIP>:19850"` 后用同一语音指令触发。
+- 风险：自动化可能违反游戏用户协议，存在封号风险；仅用于自己的账号学习测试，禁止多开工作室/交易牟利；不要触碰锁屏、支付与安全保护。
+
 ## 5. 小胖 ESP32-Omni-IDF 独立语音助手（v2.2.0-idf）与语音守护进程
 
 同一块 ESP32-S3-N16R8（16MB Flash + 8MB OPI PSRAM）上另有两套固件：

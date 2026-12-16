@@ -1,4 +1,4 @@
-.PHONY: all dex cli test test-voice regress install bench clean
+.PHONY: all dex cli test test-voice regress install bench clean mhxy-setup mhxy-test mhxy-run mhxy-serve
 
 ROOT_DIR := $(CURDIR)
 DEX_DIST := $(ROOT_DIR)/dist/phone-turbo-server.dex
@@ -37,3 +37,20 @@ bench:
 
 clean:
 	@rm -f "$(CLI_DIST)" "$(DEX_DIST)" "$(DEX_EMBED)"
+
+MHXY_PY := $(ROOT_DIR)/tools/mhxy/.venv/bin/python
+
+mhxy-setup:
+	@~/.local/bin/uv venv --python 3.13 "$(ROOT_DIR)/tools/mhxy/.venv" 2>/dev/null || true
+	@~/.local/bin/uv pip install --python "$(MHXY_PY)" -r "$(ROOT_DIR)/tools/mhxy/requirements.txt"
+	@test -d "$(ROOT_DIR)/third_party/Maa_MHXY_MG/.git" || git clone --depth 1 https://github.com/gitlihang/Maa_MHXY_MG.git "$(ROOT_DIR)/third_party/Maa_MHXY_MG"
+	@echo "[OK] mhxy 环境就绪（MaaFw + Maa_MHXY_MG）"
+
+mhxy-test:
+	@$(MHXY_PY) -m unittest discover -s tools/mhxy/tests -t . -v
+
+mhxy-run:
+	@$(MHXY_PY) -m tools.mhxy.runner run "$(TASK)" $(ARGS)
+
+mhxy-serve:
+	@$(MHXY_PY) -m tools.mhxy.runner serve --host 127.0.0.1 --port 19850
