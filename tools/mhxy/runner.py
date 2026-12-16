@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import signal
 import sys
-import threading
 import time
 from pathlib import Path
 
@@ -86,7 +86,6 @@ class MhxySession:
             controller = self._controller or MhxyController(device)
             if not controller.post_connection().wait().succeeded:
                 raise RuntimeError("MhxyController 连接手机失败")
-            controller.set_screenshot_use_raw_size(True)
             self.controller = controller
 
             resource = Resource()
@@ -107,14 +106,15 @@ class MhxySession:
         if self.tasker is None:
             raise RuntimeError("session 尚未 open()")
         job = self.tasker.post_task(entry)
-        if timeout and timeout > 0:
-            deadline = time.monotonic() + timeout
-            while not job.done and time.monotonic() < deadline:
-                time.sleep(0.1)
-            if not job.done:
+        deadline = time.monotonic() + timeout if timeout and timeout > 0 else None
+        while not job.done:
+            if deadline is not None and time.monotonic() >= deadline:
                 self.tasker.post_stop()
-                job.wait()
+                stop_deadline = time.monotonic() + 3.0
+                while not job.done and time.monotonic() < stop_deadline:
+                    time.sleep(0.05)
                 return {"ok": False, "entry": entry, "status": "timeout"}
+            time.sleep(0.05)
         job.wait()
         return {"ok": bool(job.succeeded), "entry": entry, "status": "succeeded" if job.succeeded else "failed"}
 
@@ -122,7 +122,10 @@ class MhxySession:
         try:
             if self.tasker is not None:
                 try:
-                    self.tasker.post_stop().wait()
+                    stop_job = self.tasker.post_stop()
+                    deadline = time.monotonic() + 3.0
+                    while not stop_job.done and time.monotonic() < deadline:
+                        time.sleep(0.05)
                 except Exception:
                     pass
         finally:
@@ -140,6 +143,20 @@ class MhxySession:
 
     def __exit__(self, exc_type, exc, tb) -> None:
         self.close()
+
+
+def run_session(factory, entry: str, timeout: float | None = None) -> dict:
+    def _raise(signum, frame):
+        raise SystemExit(128 + signum)
+
+    old_term = signal.signal(signal.SIGTERM, _raise)
+    old_int = signal.signal(signal.SIGINT, _raise)
+    try:
+        with factory() as sess:
+            return sess.run(entry, timeout=timeout)
+    finally:
+        signal.signal(signal.SIGTERM, old_term)
+        signal.signal(signal.SIGINT, old_int)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -181,14 +198,17 @@ def main(argv: list[str] | None = None) -> int:
         except ValueError as e:
             print(json.dumps({"ok": False, "error": str(e)}, ensure_ascii=False), file=sys.stderr)
             return 2
-        with MhxySession(
-            Path(args.repo),
-            server=args.server,
-            input_mode=args.input,
-            omni_host=args.omni_host,
-            screen_mode=not args.no_screen,
-        ) as sess:
-            res = sess.run(entry, timeout=args.timeout or None)
+        res = run_session(
+            lambda: MhxySession(
+                Path(args.repo),
+                server=args.server,
+                input_mode=args.input,
+                omni_host=args.omni_host,
+                screen_mode=not args.no_screen,
+            ),
+            entry,
+            args.timeout or None,
+        )
         print(json.dumps(res, ensure_ascii=False))
         return 0 if res.get("ok") else 1
     if args.cmd == "serve":

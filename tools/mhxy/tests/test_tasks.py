@@ -41,6 +41,21 @@ class TestTasks(unittest.TestCase):
         with self.assertRaises(ValueError):
             resolve_task(self.repo, "  ")
 
+    def test_resolve_prefix_tie_break(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            tasks = repo / "tasks"
+            tasks.mkdir()
+            (tasks / "baotu.json").write_text(
+                json.dumps({"task": [{"name": "宝图任务", "entry": "baotu_renwu"}]}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            (tasks / "wabaotu.json").write_text(
+                json.dumps({"task": [{"name": "挖宝图", "entry": "wabaotu_qingli"}]}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            self.assertEqual(resolve_task(repo, "宝图"), "baotu_renwu")
+
 
 @unittest.skipUnless(
     (Path(__file__).resolve().parents[3] / "third_party" / "Maa_MHXY_MG" / "tasks").exists(),

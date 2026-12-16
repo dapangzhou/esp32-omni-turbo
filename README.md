@@ -143,7 +143,7 @@ phone-turbo mcp
 - 常用命令：
   - `make mhxy-setup` / `make mhxy-test`
   - `make mhxy-run TASK=shimen_renwu`（任务名或中文名均可，`list` 查看全部）
-  - `make mhxy-serve` 后在手机端或 voice-daemon 调用 `http://<MacIP>:19850/start?task=shimen_renwu`、`/stop`、`/status`、`/tasks`
+  - `make mhxy-serve`（默认仅监听 `127.0.0.1`；手机 / ESP32 需局域网访问时用 `make mhxy-serve MHXY_HOST=0.0.0.0`，或 `python -m tools.mhxy.runner serve --host 0.0.0.0 --port 19850`）后在手机端或 voice-daemon 调用 `http://<MacIP>:19850/start?task=shimen_renwu`、`/stop`、`/status`、`/tasks`。控制服务无鉴权，仅在可信局域网使用。
   - voice-daemon：说“开始师门任务 / 开始抓鬼 / 任务进度 / 停止任务”；ESP32 小胖：`curl "http://<ESP32>:80/api/mhxy?base=http://<MacIP>:19850"` 后用同一语音指令触发。
 - 风险：自动化可能违反游戏用户协议，存在封号风险；仅用于自己的账号学习测试，禁止多开工作室/交易牟利；不要触碰锁屏、支付与安全保护。
 

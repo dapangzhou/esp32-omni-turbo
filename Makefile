@@ -39,6 +39,7 @@ clean:
 	@rm -f "$(CLI_DIST)" "$(DEX_DIST)" "$(DEX_EMBED)"
 
 MHXY_PY := $(ROOT_DIR)/tools/mhxy/.venv/bin/python
+MHXY_HOST ?= 127.0.0.1
 
 mhxy-setup:
 	@~/.local/bin/uv venv --python 3.13 "$(ROOT_DIR)/tools/mhxy/.venv" 2>/dev/null || true
@@ -53,4 +54,4 @@ mhxy-run:
 	@$(MHXY_PY) -m tools.mhxy.runner run "$(TASK)" $(ARGS)
 
 mhxy-serve:
-	@$(MHXY_PY) -m tools.mhxy.runner serve --host 127.0.0.1 --port 19850
+	@$(MHXY_PY) -m tools.mhxy.runner serve --host $(MHXY_HOST) --port 19850

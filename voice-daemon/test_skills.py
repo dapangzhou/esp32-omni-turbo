@@ -368,10 +368,16 @@ class TestVoiceSkills(unittest.TestCase):
         srv = HTTPServer(("127.0.0.1", 0), Handler)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         self.addCleanup(srv.shutdown)
+        runner_cmds: list[list[str]] = []
+
+        def fake_runner(cmd: list[str]) -> tuple[int, str, str]:
+            runner_cmds.append(list(cmd))
+            return 0, '{"ok":true}', ""
+
         router = VoiceSkillRouter(
             omni_host="192.168.31.204",
             dry_run=True,
-            runner=lambda cmd: (0, '{"ok":true}', ""),
+            runner=fake_runner,
             llm_client=FakeLLM(),
             mhxy_url=f"http://127.0.0.1:{srv.server_address[1]}",
         )
@@ -385,6 +391,7 @@ class TestVoiceSkills(unittest.TestCase):
         self.assertEqual(r.intent, "mhxy_stop")
         r = router.route("打开梦幻西游")
         self.assertEqual(r.intent, "phone_open")
+        self.assertEqual(runner_cmds[-1], ["phone-turbo", "open", "com.netease.my"])
         self.assertTrue(any(p.startswith("/start?task=shimen_renwu") for p in seen))
         self.assertIn("/status", seen)
         self.assertIn("/stop", seen)

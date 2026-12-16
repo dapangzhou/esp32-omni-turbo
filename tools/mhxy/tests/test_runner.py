@@ -1,10 +1,14 @@
 import json
+import os
+import signal
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 
-from tools.mhxy.config import REPO_ROOT, mhxy_repo_dir
-from tools.mhxy.runner import MhxySession, main, resource_paths
+from tools.mhxy.config import mhxy_repo_dir
+from tools.mhxy.runner import MhxySession, main, resource_paths, run_session
 
 
 class FakeJob:
@@ -66,6 +70,65 @@ class TestRunnerHelpers(unittest.TestCase):
             self.assertEqual(rc, 0)
             payload = json.loads(buf.getvalue())
             self.assertEqual(payload["tasks"], [{"name": "师门任务", "entry": "shimen_renwu"}])
+
+    def test_sigterm_unwinds_session_and_closes(self) -> None:
+        class FakeSession:
+            def __init__(self) -> None:
+                self.closed = False
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb) -> None:
+                self.closed = True
+
+            def run(self, entry: str, timeout=None) -> dict:
+                for _ in range(100):
+                    time.sleep(0.02)
+                return {"ok": True, "entry": entry, "status": "succeeded"}
+
+        fake = FakeSession()
+        timer = threading.Timer(0.05, lambda: os.kill(os.getpid(), signal.SIGTERM))
+        timer.start()
+        try:
+            with self.assertRaises(SystemExit) as cm:
+                run_session(lambda: fake, "x")
+            self.assertEqual(cm.exception.code, 128 + signal.SIGTERM)
+            self.assertTrue(fake.closed)
+        finally:
+            timer.cancel()
+
+    def test_run_timeout_posts_stop(self) -> None:
+        class PendingJob:
+            def __init__(self) -> None:
+                self.done = False
+                self.succeeded = False
+
+            def wait(self):
+                return self
+
+        class TimeoutTasker:
+            def __init__(self) -> None:
+                self.entries: list[str] = []
+                self.stop_called = False
+                self.job = PendingJob()
+
+            def post_task(self, entry: str):
+                self.entries.append(entry)
+                return self.job
+
+            def post_stop(self):
+                self.stop_called = True
+                self.job.done = True
+                return self.job
+
+        tasker = TimeoutTasker()
+        sess = MhxySession(Path("/tmp/mhxy"), screen_mode=False)
+        sess.tasker = tasker
+        res = sess.run("shimen_renwu", timeout=0.05)
+        self.assertEqual(res, {"ok": False, "entry": "shimen_renwu", "status": "timeout"})
+        self.assertTrue(tasker.stop_called)
+        self.assertEqual(tasker.entries, ["shimen_renwu"])
 
 
 @unittest.skipUnless(

@@ -102,6 +102,8 @@ class ControlService:
                 )
             except Exception as e:
                 self._state = "error"
+                self._finished_at = time.time()
+                self._proc = None
                 self._log.append(f"spawn failed: {e}")
                 return 500, {"ok": False, "error": str(e)}
             self._proc = proc
@@ -113,13 +115,19 @@ class ControlService:
             if proc.stdout is not None:
                 for line in proc.stdout:
                     with self._lock:
+                        if self._proc is not proc:
+                            return
                         self._log.append(line.rstrip("\n"))
             rc = proc.wait()
         except Exception as e:
             rc = -1
             with self._lock:
+                if self._proc is not proc:
+                    return
                 self._log.append(f"watch error: {e}")
         with self._lock:
+            if self._proc is not proc:
+                return
             self._returncode = rc
             self._finished_at = time.time()
             self._state = "idle" if (rc == 0 or self._stopping) else "error"

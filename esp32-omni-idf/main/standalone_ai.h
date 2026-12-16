@@ -500,6 +500,11 @@ class StandaloneAiEngine {
       if (taskPath && hasAny(text, {"开始", "自动", "脚本", "挂机", "运行"})) {
         std::string resp;
         bool ok = cb.mhxyRequest && cb.mhxyRequest(taskPath, resp);
+        if (!ok && resp.find("任务正在运行") != std::string::npos) {
+          emo = "cool"; title = "任务运行中";
+          reply = "任务已经在运行中了。";
+          return true;
+        }
         emo = ok ? "laughing" : "confused";
         title = ok ? "梦幻自动任务" : "控制服务未连接";
         reply = ok ? (std::string("好的，已开始自动") + taskLabel + "。") : "未连上电脑自动化服务，请确认电脑端控制服务已启动。";
