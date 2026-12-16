@@ -14,10 +14,13 @@ import argparse
 import http.client
 import json
 import math
+import os
+import queue
 import signal
 import socket
 import struct
 import subprocess
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -42,6 +45,71 @@ RUNNING = True
 def _handle_stop(signum: int, _frame: object) -> None:
     global RUNNING
     RUNNING = False
+
+
+def split_sentences_for_stream(text: str) -> list[str]:
+    """按中英文句末标点切分较长文本（与 Go 端一致），实现首句亚秒开声、后续无缝续播。"""
+    text = (text or "").strip()
+    if not text:
+        return []
+    if len(text) <= 22:
+        return [text]
+    out: list[str] = []
+    cur = ""
+    for ch in text:
+        cur += ch
+        if ch in "。！？；!?\n" and len(cur) >= 8:
+            seg = cur.strip()
+            if seg:
+                out.append(seg)
+            cur = ""
+    tail = cur.strip()
+    if tail:
+        if len(tail) < 6 and out:
+            out[-1] += tail
+        else:
+            out.append(tail)
+    return out or [text]
+
+
+def extract_wav_pcm(wav: bytes) -> bytes:
+    """定位标准 WAV 的 data chunk（跳过 FLLR 等附加块）。"""
+    if len(wav) < 44 or wav[:4] != b"RIFF":
+        return b""
+    pos = 12
+    while pos + 8 <= len(wav):
+        cid = wav[pos:pos + 4]
+        size = int.from_bytes(wav[pos + 4:pos + 8], "little")
+        pos += 8
+        if cid == b"data":
+            return wav[pos:min(len(wav), pos + size)]
+        pos += size + (size & 1)
+    return wav[44:]
+
+
+def synth_pcm16(text: str, voice: str = "") -> bytes:
+    """用 macOS say + afconvert 合成 16 kHz 16-bit mono PCM。"""
+    with tempfile.TemporaryDirectory(prefix="esp32-tts-") as td:
+        aiff_path = os.path.join(td, "tts.aiff")
+        wav_path = os.path.join(td, "tts.wav")
+        say_cmd = ["say", "-o", aiff_path]
+        if voice:
+            say_cmd += ["-v", voice]
+        say_cmd.append(text)
+        p = subprocess.run(say_cmd, capture_output=True, timeout=20.0)
+        if p.returncode != 0:
+            raise RuntimeError(f"say 合成失败: {p.stderr.decode(errors='replace').strip()}")
+        p2 = subprocess.run(
+            ["afconvert", "-f", "WAVE", "-d", "LEI16@16000", "-c", "1", aiff_path, wav_path],
+            capture_output=True, timeout=20.0,
+        )
+        if p2.returncode != 0:
+            raise RuntimeError(f"afconvert 转码失败: {p2.stderr.decode(errors='replace').strip()}")
+        wav = Path(wav_path).read_bytes()
+    pcm = extract_wav_pcm(wav)
+    if len(pcm) < 2:
+        raise RuntimeError("WAV 中未找到有效 PCM 数据块")
+    return pcm
 
 
 class DirectLanHttp:
@@ -100,6 +168,31 @@ class DirectLanHttp:
         _, data = self.request_raw(path, timeout=timeout)
         return json.loads(data.decode("utf-8", errors="replace"))
 
+    def post_raw(self, path: str, body: bytes, timeout: float = 35.0) -> tuple[int, bytes]:
+        with self._lock:
+            last_err: Exception | None = None
+            for _ in range(2):
+                try:
+                    conn = self._ensure_conn(timeout)
+                    conn.request("POST", path, body=body, headers={
+                        "Connection": "keep-alive",
+                        "Content-Type": "application/octet-stream",
+                    })
+                    if conn.sock is not None:
+                        try:
+                            conn.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                        except OSError:
+                            pass
+                    resp = conn.getresponse()
+                    data = resp.read()
+                    if resp.will_close:
+                        self._reset()
+                    return resp.status, data
+                except Exception as e:
+                    last_err = e
+                    self._reset()
+            raise RuntimeError(f"ESP32 直连失败 ({path}): {last_err}")
+
     def download_file(self, path: str, out_path: str, timeout: float = 20.0) -> tuple[bool, str]:
         try:
             status, data = self.request_raw(path, timeout=timeout)
@@ -139,21 +232,93 @@ class LocalVoiceDaemon:
         self.router = VoiceSkillRouter(omni_host=host, phone_bin=phone_bin, enable_llm=enable_llm)
         self._mlx_whisper = None
         self._dash_return_at: float = 0.0
-        self._speak_proc: subprocess.Popen[str] | None = None
+
+        # 常驻播报线程 + 独立 Keep-Alive 直连（不阻塞主轮询连接，免每轮 fork phone-turbo 子进程）
+        self._speak_http = DirectLanHttp(host)
+        self._speak_lock = threading.Lock()
+        self._speak_seq = 0
+        self._speak_pending = 0
+        self._speak_queue: queue.Queue = queue.Queue(maxsize=8)
+        self._speak_thread = threading.Thread(target=self._speak_worker_loop, name="voice-speak", daemon=True)
+        self._speak_thread.start()
+
+    def _speech_active(self) -> bool:
+        with self._speak_lock:
+            return self._speak_pending > 0
 
     def _cancel_speaking(self) -> None:
-        """若 Mac 侧仍在分段推送语音，立即终止推送进程并通知 ESP32 瞬时硬打断。"""
-        if self._speak_proc is not None and self._speak_proc.poll() is None:
+        """使当前及排队中的播报任务失效，并通知 ESP32 瞬时硬打断。"""
+        with self._speak_lock:
+            self._speak_seq += 1
+        while True:
             try:
-                self._speak_proc.terminate()
-                self._speak_proc.wait(timeout=1.0)
-            except Exception:
-                try:
-                    self._speak_proc.kill()
-                except Exception:
-                    pass
-        self._speak_proc = None
+                self._speak_queue.get_nowait()
+            except queue.Empty:
+                break
+            with self._speak_lock:
+                self._speak_pending = max(0, self._speak_pending - 1)
         self._omni("stop-audio")
+
+    def _enqueue_speech(self, text: str, voice: str = "") -> None:
+        with self._speak_lock:
+            self._speak_seq += 1
+            seq = self._speak_seq
+            self._speak_pending += 1
+        try:
+            self._speak_queue.put_nowait((seq, text, voice))
+        except queue.Full:
+            with self._speak_lock:
+                self._speak_pending = max(0, self._speak_pending - 1)
+
+    def _speak_worker_loop(self) -> None:
+        while True:
+            seq, text, voice = self._speak_queue.get()
+            try:
+                if seq == self._speak_seq:
+                    self._stream_speak_job(seq, text, voice)
+            except Exception as e:
+                print(f"[WARN] 播报直连推送失败: {e}", flush=True)
+            finally:
+                with self._speak_lock:
+                    self._speak_pending = max(0, self._speak_pending - 1)
+
+    def _stream_speak_job(self, seq: int, text: str, voice: str = "") -> bool:
+        """逐句 say 合成 + 独立长连接 POST 原始 PCM 到 ESP32 环形缓冲（首句即发声、可随时打断）。"""
+        started = False
+        stream_gen = 0
+        played_any = False
+        for seg in split_sentences_for_stream(text):
+            if seq != self._speak_seq:
+                return played_any
+            try:
+                pcm = synth_pcm16(seg, voice)
+            except Exception as e:
+                print(f"[WARN] 语音合成失败，跳过该句: {e}", flush=True)
+                continue
+            path = "/api/audio/raw_pcm" if not started else f"/api/audio/raw_pcm?append=1&gen={stream_gen}"
+            try:
+                status, raw = self._speak_http.post_raw(path, pcm, timeout=35.0)
+            except Exception as e:
+                print(f"[WARN] 推送语音至 ESP32 失败: {e}", flush=True)
+                return played_any
+            jr: dict = {}
+            try:
+                jr = json.loads(raw.decode("utf-8", errors="replace"))
+            except Exception:
+                pass
+            if not started and isinstance(jr.get("stream_gen"), int):
+                stream_gen = jr["stream_gen"]
+            if status != 200 or jr.get("aborted"):
+                return played_any
+            started = True
+            played_any = True
+        return played_any
+
+    def _speak_sync(self, text: str, voice: str = "") -> bool:
+        with self._speak_lock:
+            self._speak_seq += 1
+            seq = self._speak_seq
+        return self._stream_speak_job(seq, text, voice)
 
     def load_model(self) -> int:
         """启动时常驻加载离线 Whisper 模型至 Apple Silicon 统一内存。"""
@@ -310,18 +475,13 @@ class LocalVoiceDaemon:
         self._omni("oled", "--emotion", emo, "--title", res.oled_title, "--l1", body)
         self._omni("led", "breathe", "--r", "0", "--g", "180", "--b", "255", "--brightness", "36")
 
-        # F3 + F5: 异步流式推送播报（daemon 模式下非阻塞，允许播报期间随时按住 TOUCH 或按 BOOT 硬打断！）
+        # F3 + F5: 异步流式推送播报（常驻直连线程非阻塞推送，允许播报期间随时按住 TOUCH 或按 BOOT 硬打断！）
         if res.speech:
             if simulate_text or trigger_source == "once":
-                self._omni("speak", res.speech)
+                self._speak_sync(res.speech)
             else:
                 self._cancel_speaking()
-                self._speak_proc = subprocess.Popen(
-                    [self.phone_bin, "omni", "--host", self.host, "speak", res.speech],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    text=True,
-                )
+                self._enqueue_speech(res.speech)
 
         # 设延迟切回仪表盘时间，避免播报未完或长字幕未滚完就被覆盖
         if res.intent != "dashboard":
@@ -409,7 +569,8 @@ class LocalVoiceDaemon:
 
                 # 播报结束后延迟切回中文图形仪表盘（播报中保持动态表情和中文滚动字幕）
                 now = time.monotonic()
-                if is_playing or (self._speak_proc is not None and self._speak_proc.poll() is None):
+                speech_active = is_playing or self._speech_active()
+                if speech_active:
                     if self._dash_return_at > 0:
                         self._dash_return_at = max(self._dash_return_at, now + 2.5)
                 elif self._dash_return_at > 0 and now >= self._dash_return_at:
@@ -429,7 +590,8 @@ class LocalVoiceDaemon:
                 time.sleep(1.2)
                 continue
 
-            time.sleep(0.05)
+            # 自适应轮询间隔：播报/按键响应期 30ms 高频抢占，空闲期 90ms 省资源
+            time.sleep(0.03 if speech_active else 0.09)
 
         self.router.stop_douyin()
         print("[STOP] 桌面语音交互守护进程已优雅退出。", flush=True)

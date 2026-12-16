@@ -25,7 +25,6 @@ import subprocess
 import threading
 import time
 import urllib.parse
-import urllib.request
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Callable
@@ -150,6 +149,97 @@ def sanitize_for_tts(text: str, max_chars: int = 120) -> str:
     return s
 
 
+PROXY_HTTP: tuple[str, int] = ("127.0.0.1", 7897)
+
+
+class KeepAliveHttpJson:
+    """标准库 http.client 持久连接 JSON 客户端（HTTPS/HTTP Keep-Alive + 可选本机 7897 代理 CONNECT 隧道）。"""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._conns: dict[tuple, http.client.HTTPConnection] = {}
+
+    @staticmethod
+    def _parse_url(url: str) -> tuple[str, str, int, str]:
+        u = urllib.parse.urlsplit(url)
+        scheme = u.scheme or "http"
+        host = u.hostname or ""
+        port = u.port or (443 if scheme == "https" else 80)
+        path = u.path or "/"
+        if u.query:
+            path += "?" + u.query
+        return scheme, host, port, path
+
+    def _drop_locked(self, key: tuple) -> None:
+        conn = self._conns.pop(key, None)
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+    def request_json(
+        self,
+        method: str,
+        url: str,
+        payload: bytes | None = None,
+        headers: dict[str, str] | None = None,
+        timeout: float = 15.0,
+        proxy: tuple[str, int] | None = None,
+    ) -> dict[str, Any]:
+        scheme, host, port, path = self._parse_url(url)
+        key = (scheme, host, port, proxy)
+        hdrs = {"Connection": "keep-alive"}
+        if headers:
+            hdrs.update(headers)
+        with self._lock:
+            for attempt in range(2):
+                try:
+                    conn = self._conns.get(key)
+                    if conn is None:
+                        if proxy is None:
+                            conn = (
+                                http.client.HTTPSConnection(host, port, timeout=timeout)
+                                if scheme == "https"
+                                else http.client.HTTPConnection(host, port, timeout=timeout)
+                            )
+                        else:
+                            conn = (
+                                http.client.HTTPSConnection(proxy[0], proxy[1], timeout=timeout)
+                                if scheme == "https"
+                                else http.client.HTTPConnection(proxy[0], proxy[1], timeout=timeout)
+                            )
+                            conn.set_tunnel(host, port)
+                        self._conns[key] = conn
+                    else:
+                        conn.timeout = timeout
+                        if conn.sock is not None:
+                            conn.sock.settimeout(timeout)
+                    conn.request(method, path, body=payload, headers=hdrs)
+                    if conn.sock is not None:
+                        try:
+                            conn.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                        except OSError:
+                            pass
+                    resp = conn.getresponse()
+                    raw = resp.read()
+                    status = resp.status
+                    if resp.will_close:
+                        self._drop_locked(key)
+                except Exception:
+                    self._drop_locked(key)
+                    if attempt == 0:
+                        continue
+                    raise
+                if status < 200 or status >= 300:
+                    raise RuntimeError(f"HTTP {status}: {raw[:200]!r}")
+                return json.loads(raw.decode("utf-8"))
+        raise RuntimeError("KeepAliveHttpJson: unreachable")
+
+
+_HTTP = KeepAliveHttpJson()
+
+
 class OpenAICompatChatClient:
     """零依赖 OpenAI 兼容多轮对话客户端（默认复用 DEEPSEEK_API_KEY，也可通过 VOICE_LLM_* 指向 Ollama/任意模型）。"""
 
@@ -213,16 +303,15 @@ class OpenAICompatChatClient:
 
         payload = json.dumps(body_obj).encode("utf-8")
 
-        proxy_candidates = ({}, {"http": "http://127.0.0.1:7897", "https": "http://127.0.0.1:7897"})
+        proxy_candidates: tuple[tuple[str, int] | None, tuple[str, int] | None] = (None, PROXY_HTTP)
         order = (self._preferred_proxy_idx, 1 - self._preferred_proxy_idx)
         last_err: Exception | None = None
         for idx in order:
-            proxies = proxy_candidates[idx]
             try:
-                req = urllib.request.Request(self.base_url, data=payload, headers=headers, method="POST")
-                opener = urllib.request.build_opener(urllib.request.ProxyHandler(proxies))
-                with opener.open(req, timeout=timeout) as resp:
-                    data = json.loads(resp.read().decode("utf-8"))
+                data = _HTTP.request_json(
+                    "POST", self.base_url, payload=payload, headers=headers,
+                    timeout=timeout, proxy=proxy_candidates[idx],
+                )
                 self._preferred_proxy_idx = idx
                 reply = sanitize_for_tts(data["choices"][0]["message"]["content"])
                 if reply:
@@ -247,11 +336,9 @@ def fetch_open_meteo_weather(city: str = "乐清", day_offset: int = 0) -> dict[
 
     def _get_json(url: str) -> dict[str, Any]:
         last_err: Exception | None = None
-        for proxies in ({}, {"http": "http://127.0.0.1:7897", "https": "http://127.0.0.1:7897"}):
+        for proxy in (None, PROXY_HTTP):
             try:
-                opener = urllib.request.build_opener(urllib.request.ProxyHandler(proxies))
-                with opener.open(url, timeout=5.0) as resp:
-                    return json.loads(resp.read().decode("utf-8"))
+                return _HTTP.request_json("GET", url, timeout=5.0, proxy=proxy)
             except Exception as e:
                 last_err = e
         raise RuntimeError(f"天气接口不可达: {last_err}")

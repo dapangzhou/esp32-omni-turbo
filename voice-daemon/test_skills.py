@@ -168,6 +168,178 @@ class TestVoiceSkills(unittest.TestCase):
             srv.shutdown()
             srv.server_close()
 
+    def test_llm_keepalive_reuse(self) -> None:
+        import json
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        bodies: list[bytes] = []
+        conn_count = 0
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def setup(self) -> None:
+                nonlocal conn_count
+                conn_count += 1
+                super().setup()
+
+            def do_POST(self) -> None:
+                n = int(self.headers.get("Content-Length", "0"))
+                bodies.append(self.rfile.read(n))
+                body = json.dumps({"choices": [{"message": {"content": "好的"}}]}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args) -> None:
+                pass
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            client = OpenAICompatChatClient(
+                api_key="test-key",
+                base_url=f"http://127.0.0.1:{srv.server_address[1]}/v1/chat/completions",
+                model="test-llm",
+            )
+            self.assertEqual(client.ask("第一句"), "好的")
+            self.assertEqual(client.ask("第二句"), "好的")
+            self.assertEqual(conn_count, 1, "两次 LLM 请求应复用同一条 Keep-Alive 连接")
+            self.assertEqual(len(bodies), 2)
+            self.assertEqual(len(client.history), 4)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_http_get_keepalive_reuse(self) -> None:
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        from skills import KeepAliveHttpJson
+
+        paths: list[str] = []
+        conn_count = 0
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def setup(self) -> None:
+                nonlocal conn_count
+                conn_count += 1
+                super().setup()
+
+            def do_GET(self) -> None:
+                paths.append(self.path)
+                body = b'{"ok":true}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args) -> None:
+                pass
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            cli = KeepAliveHttpJson()
+            base = f"http://127.0.0.1:{srv.server_address[1]}"
+            self.assertTrue(cli.request_json("GET", base + "/api/status")["ok"])
+            self.assertTrue(cli.request_json("GET", base + "/api/time")["ok"])
+            self.assertEqual(paths, ["/api/status", "/api/time"])
+            self.assertEqual(conn_count, 1, "两次 GET 应复用同一条 Keep-Alive 连接")
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_direct_lan_post_keepalive(self) -> None:
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        from voice_daemon import DirectLanHttp
+
+        received: list[bytes] = []
+        conn_count = 0
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def setup(self) -> None:
+                nonlocal conn_count
+                conn_count += 1
+                super().setup()
+
+            def do_POST(self) -> None:
+                n = int(self.headers.get("Content-Length", "0"))
+                received.append(self.rfile.read(n))
+                body = b'{"ok":true,"bytes_played":4,"stream_gen":1}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args) -> None:
+                pass
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            http = DirectLanHttp(f"127.0.0.1:{srv.server_address[1]}")
+            for payload in (b"\x01\x02", b"\x03\x04"):
+                status, raw = http.post_raw("/api/audio/raw_pcm", payload, timeout=3.0)
+                self.assertEqual(status, 200)
+                self.assertIn(b'"ok":true', raw)
+            self.assertEqual(received, [b"\x01\x02", b"\x03\x04"])
+            self.assertEqual(conn_count, 1, "分段 PCM POST 应复用同一条 Keep-Alive 连接")
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_stream_sentence_split_and_wav_extract(self) -> None:
+        import struct
+        from voice_daemon import extract_wav_pcm, split_sentences_for_stream
+
+        self.assertEqual(split_sentences_for_stream("你好"), ["你好"])
+        segs = split_sentences_for_stream("今天天气非常不错，适合出去走走。明天可能会下雨，记得带伞！")
+        self.assertEqual(segs, ["今天天气非常不错，适合出去走走。", "明天可能会下雨，记得带伞！"])
+
+        wav = (
+            b"RIFF" + b"\0\0\0\0" + b"WAVE"
+            + b"fmt " + struct.pack("<I", 16) + b"\0" * 16
+            + b"FLLR" + struct.pack("<I", 4) + b"\1\2\3\4"
+            + b"data" + struct.pack("<I", 6) + bytes([0x11, 0x22, 0x33, 0x44, 0x55, 0x66])
+        )
+        self.assertEqual(extract_wav_pcm(wav), bytes([0x11, 0x22, 0x33, 0x44, 0x55, 0x66]))
+
+    def test_speech_stream_pipeline(self) -> None:
+        import voice_daemon as vd
+
+        calls: list[tuple[str, bytes]] = []
+
+        class FakeSpeakHttp:
+            def post_raw(self, path: str, body: bytes, timeout: float = 35.0):
+                calls.append((path, body))
+                return 200, b'{"ok":true,"stream_gen":7,"aborted":false}'
+
+        orig_synth = vd.synth_pcm16
+        vd.synth_pcm16 = lambda text, voice="": b"PCM:" + text.encode("utf-8")
+        try:
+            daemon = vd.LocalVoiceDaemon(host="127.0.0.1:1", model_path="/nonexistent", enable_llm=False)
+            daemon._speak_http = FakeSpeakHttp()
+            ok = daemon._speak_sync("今天天气非常不错，适合出去走走。明天可能会下雨，记得带伞！")
+            self.assertTrue(ok)
+            self.assertEqual(
+                [c[0] for c in calls],
+                ["/api/audio/raw_pcm", "/api/audio/raw_pcm?append=1&gen=7"],
+            )
+            self.assertTrue(calls[0][1].startswith(b"PCM:"))
+            self.assertEqual(daemon._speak_pending, 0)
+        finally:
+            vd.synth_pcm16 = orig_synth
+
 
 if __name__ == "__main__":
     unittest.main()
