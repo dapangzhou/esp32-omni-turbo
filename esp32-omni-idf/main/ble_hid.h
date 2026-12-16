@@ -150,9 +150,22 @@ class OmniBleHid {
     uint16_t ax = toAbs(normX);
     uint16_t ay = toAbs(normY);
     bool ok1 = sendPen(0x03, ax, ay);
-    vTaskDelay(pdMS_TO_TICKS(std::max(18, std::min(500, holdMs))));
+    vTaskDelay(pdMS_TO_TICKS(std::max(18, std::min(1500, holdMs))));
     bool ok2 = sendPen(0x00, ax, ay);
     return ok1 && ok2;
+  }
+
+  // 双击（两次点击间隔 80ms，符合 Android 双击时间窗）
+  bool doubleTapNormalized(float normX, float normY, int holdMs = 35) {
+    if (!isReady()) return false;
+    bool ok = tapNormalized(normX, normY, holdMs);
+    vTaskDelay(pdMS_TO_TICKS(80));
+    return tapNormalized(normX, normY, holdMs) && ok;
+  }
+
+  // 长按（默认 700ms，最高 1500ms）
+  bool longPressNormalized(float normX, float normY, int holdMs = 700) {
+    return tapNormalized(normX, normY, holdMs);
   }
 
   // 绝对坐标平滑滑动（支持刷抖音上滑、下滑回看、左右翻页）

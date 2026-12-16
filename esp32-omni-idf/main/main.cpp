@@ -318,6 +318,12 @@ static LocalSkillCallbacks makeSkillCallbacks() {
     if (act == "mute") return gBleHid.sendConsumer(0x00E2);
     if (act == "swipe_up") return gBleHid.swipeNormalized(0.52f, 0.78f, 0.48f, 0.22f, 220);
     if (act == "swipe_down") return gBleHid.swipeNormalized(0.50f, 0.25f, 0.50f, 0.78f, 220);
+    if (act == "swipe_left") return gBleHid.swipeNormalized(0.80f, 0.50f, 0.20f, 0.50f, 200);
+    if (act == "swipe_right") return gBleHid.swipeNormalized(0.20f, 0.50f, 0.80f, 0.50f, 200);
+    if (act == "tap_center") return gBleHid.tapNormalized(0.50f, 0.50f, 40);
+    if (act == "double_tap") return gBleHid.doubleTapNormalized(0.50f, 0.50f, 35);
+    if (act == "long_press_center") return gBleHid.longPressNormalized(0.50f, 0.50f, 700);
+    if (act == "enter") return gBleHid.sendKey(0x28);
     return false;
   };
   cb.toggleAutoDouyin = [](bool start, int minutes) -> int {

@@ -433,19 +433,19 @@ class StandaloneAiEngine {
       emo = "sleepy"; title = "彩灯已关"; reply = "已关闭炫彩灯。";
       return true;
     }
-    // 6. 音量控制
-    if (hasAny(text, {"静音", "闭嘴", "别出声"})) {
+    // 6. 音量控制（含「手机」的指令交给下方蓝牙手机控制）
+    if (hasAny(text, {"静音", "闭嘴", "别出声"}) && text.find("手机") == std::string::npos) {
       if (cb.setVolume) cb.setVolume(0);
       emo = "sleepy"; title = "已静音"; reply = "";
       return true;
     }
-    if (hasAny(text, {"音量大", "大声点", "最大音量"})) {
+    if (hasAny(text, {"音量大", "大声点", "最大音量"}) && text.find("手机") == std::string::npos) {
       int v = text.find("最大") != std::string::npos ? 100 : 90;
       if (cb.setVolume) cb.setVolume(v);
       emo = "confident"; title = "音量调大"; reply = v == 100 ? "已调至最大音量。" : "已调大音量。";
       return true;
     }
-    if (hasAny(text, {"音量小", "小声点"})) {
+    if (hasAny(text, {"音量小", "小声点"}) && text.find("手机") == std::string::npos) {
       if (cb.setVolume) cb.setVolume(45);
       emo = "relaxed"; title = "音量调小"; reply = "已调小音量。";
       return true;
@@ -457,16 +457,16 @@ class StandaloneAiEngine {
       return true;
     }
     // 8. 纯蓝牙 BLE HID 脱机控制手机（零电脑依赖！）
-    if (hasAny(text, {"停止刷抖音", "别刷了", "停下抖音", "停止刷屏"})) {
+    if (hasAny(text, {"停止刷抖音", "别刷了", "停下抖音", "停止刷屏", "停止自动翻页", "停止自动浏览", "停止刷视频", "别翻了"})) {
       int cnt = cb.toggleAutoDouyin ? cb.toggleAutoDouyin(false, 0) : 0;
-      emo = "relaxed"; title = "已停刷抖音";
-      reply = "好的，已停止刷抖音，本次共滑了" + std::to_string(cnt) + "条视频。";
+      emo = "relaxed"; title = "已停止自动翻页";
+      reply = "好的，已停止自动翻页，本次共滑了" + std::to_string(cnt) + "次。";
       return true;
     }
-    if (hasAny(text, {"刷抖音", "自动刷视频"})) {
+    if (hasAny(text, {"刷抖音", "自动刷视频", "自动翻页", "自动浏览", "帮我刷视频", "自动滑屏"})) {
       if (!cb.isBleConnected || !cb.isBleConnected()) {
         emo = "confused"; title = "蓝牙未连接";
-        reply = "请先在手机蓝牙中连接 ESP32-Omni-HID，再让我帮你刷抖音。";
+        reply = "请先在手机蓝牙中连接 ESP32-Omni-HID，再让我帮你控制手机。";
         return true;
       }
       int mins = 5;
@@ -474,8 +474,10 @@ class StandaloneAiEngine {
       else if (text.find("三") != std::string::npos || text.find("3") != std::string::npos) mins = 3;
       else if (text.find("一") != std::string::npos || text.find("1") != std::string::npos) mins = 1;
       if (cb.toggleAutoDouyin) cb.toggleAutoDouyin(true, mins);
-      emo = "laughing"; title = "蓝牙刷抖音";
-      reply = "好的，已开始通过蓝牙自动刷抖音，定时" + std::to_string(mins) + "分钟，仅浏览不点赞。";
+      bool mentionDouyin = text.find("抖音") != std::string::npos;
+      emo = "laughing"; title = mentionDouyin ? "蓝牙刷抖音" : "蓝牙自动翻页";
+      reply = "好的，已开始通过蓝牙" + std::string(mentionDouyin ? "自动刷抖音" : "自动翻页") + "，定时"
+          + std::to_string(mins) + "分钟，仅浏览不点赞。";
       return true;
     }
     if (hasAny(text, {"返回桌面", "回到桌面", "回主页", "回到主页", "手机主页"})) {
@@ -536,6 +538,38 @@ class StandaloneAiEngine {
         cb.hidAction("vol_down");
         emo = "relaxed"; title = "手机音量-"; reply = "已调小手机音量。"; return true;
       }
+    }
+    auto bleAct = [&](const char* act, const char* emoName, const char* titleText, const char* replyText) -> bool {
+      if (!cb.isBleConnected || !cb.isBleConnected()) {
+        emo = "confused"; title = "蓝牙未连接"; reply = "请先在手机蓝牙中连接 ESP32-Omni-HID。"; return true;
+      }
+      if (cb.hidAction) cb.hidAction(act);
+      emo = emoName; title = titleText; reply = replyText;
+      return true;
+    };
+    if (hasAny(text, {"手机静音"})) {
+      return bleAct("mute", "sleepy", "手机静音", "已将手机静音。");
+    }
+    if (hasAny(text, {"左滑", "向左滑", "往左滑"})) {
+      return bleAct("swipe_left", "happy", "已左滑", "已向左滑动。");
+    }
+    if (hasAny(text, {"右滑", "向右滑", "往右滑"})) {
+      return bleAct("swipe_right", "happy", "已右滑", "已向右滑动。");
+    }
+    if (hasAny(text, {"双击屏幕", "双击一下", "双击"})) {
+      return bleAct("double_tap", "cool", "已双击", "已双击屏幕中心。");
+    }
+    if (hasAny(text, {"长按屏幕", "长按一下", "长按"})) {
+      return bleAct("long_press_center", "cool", "已长按", "已长按屏幕中心。");
+    }
+    if (hasAny(text, {"点一下屏幕", "点击屏幕", "点屏幕"})) {
+      return bleAct("tap_center", "happy", "已点击", "已点击屏幕中心。");
+    }
+    if (hasAny(text, {"最近任务", "多任务", "后台应用"})) {
+      return bleAct("recent", "cool", "最近任务", "已打开最近任务。");
+    }
+    if (hasAny(text, {"按回车", "确认输入", "回车"})) {
+      return bleAct("enter", "happy", "已回车", "已发送回车确认。");
     }
     return false;
   }
