@@ -341,5 +341,20 @@ class TestVoiceSkills(unittest.TestCase):
             vd.synth_pcm16 = orig_synth
 
 
+    def test_default_omni_host_env(self) -> None:
+        import os
+        from skills import default_omni_host
+
+        old = os.environ.get("ESP32_OMNI_HOST")
+        os.environ["ESP32_OMNI_HOST"] = "http://192.168.2.121/"
+        try:
+            self.assertEqual(default_omni_host(), "192.168.2.121")
+        finally:
+            if old is None:
+                os.environ.pop("ESP32_OMNI_HOST", None)
+            else:
+                os.environ["ESP32_OMNI_HOST"] = old
+
+
 if __name__ == "__main__":
     unittest.main()

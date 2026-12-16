@@ -472,10 +472,11 @@ func cmdTap(adbCli *adb.Client, devCli *device.Client, espCli *esp32.Client, opt
 
 func cmdTapText(adbCli *adb.Client, devCli *device.Client, espCli *esp32.Client, opts globalOpts, rest []string) error {
 	if len(rest) == 0 {
-		return errors.New("用法: phone-turbo tap-text <关键词> [--index 0] [--optional]")
+		return errors.New("用法: phone-turbo tap-text <关键词> [--index 0] [--hold ms] [--optional]")
 	}
 	kw := rest[0]
 	idx := 0
+	hold := 8
 	optional := false
 	for i := 1; i < len(rest); i++ {
 		switch rest[i] {
@@ -486,6 +487,13 @@ func cmdTapText(adbCli *adb.Client, devCli *device.Client, espCli *esp32.Client,
 			}
 		case "--optional":
 			optional = true
+		case "--hold":
+			if i+1 < len(rest) {
+				if v, e := strconv.Atoi(rest[i+1]); e == nil && v > 0 {
+					hold = v
+				}
+				i++
+			}
 		}
 	}
 	if opts.Engine == "esp32" {
@@ -494,14 +502,14 @@ func cmdTapText(adbCli *adb.Client, devCli *device.Client, espCli *esp32.Client,
 		if optional {
 			act = "tap-text-if"
 		}
-		steps, err := r.Run(fmt.Sprintf("%s %q %d", act, kw, idx))
+		steps, err := r.Run(fmt.Sprintf("%s %q %d --hold %d", act, kw, idx, hold))
 		if err != nil {
 			return err
 		}
 		printJSON(steps[0])
 		return nil
 	}
-	res, err := devCli.TapText(kw, idx, optional)
+	res, err := devCli.TapTextHold(kw, idx, optional, hold)
 	if err != nil {
 		return err
 	}
@@ -774,7 +782,7 @@ func printUsage() {
   ui [--filter kw]      可见子树剪枝抓取当前屏幕控件树（支持 --json / --all-windows）
   find <kw>             5ms 级系统原生关键词定位控件坐标
   tap <x> <y> [--hold ms] 点击像素坐标（--hold 600 为长按）
-  tap-text <kw>         原生极速文字定位并点击（支持 --index N / --optional）
+  tap-text <kw>         原生极速文字定位并点击（支持 --index N / --hold ms / --optional）
   wait-text <kw>        手机本地高频轮询等待文字出现（支持 --timeout 5 --tap）
   wait-gone <kw>        等待加载框或开屏广告消失（支持 --timeout 5）
   swipe x1 y1 x2 y2     拟人缓动曲线滑动（支持 --ms 180）

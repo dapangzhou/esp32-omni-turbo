@@ -355,6 +355,8 @@ public class PhoneTurboServer {
                 String keyword = parts.length > 1 ? parts[1] : "";
                 int index = parts.length > 2 ? parseInt(parts[2], 0) : 0;
                 boolean optional = parts.length > 3 && "1".equals(parts[3]);
+                int holdMs = parts.length > 4 ? parseInt(parts[4], 8) : 8;
+                if (holdMs <= 0) holdMs = 8;
                 List<NodeItem> hits = findByTextFast(keyword);
                 if (hits.isEmpty() || index >= hits.size()) {
                     if (optional) {
@@ -365,9 +367,10 @@ public class PhoneTurboServer {
                             + ",\"elapsed_ms\":" + elapsedMs(t0) + "}";
                 }
                 NodeItem target = hits.get(index);
-                injectTap(target.cx, target.cy, 8);
+                injectTap(target.cx, target.cy, holdMs);
                 return "{\"ok\":true,\"engine\":\"daemon\",\"matched\":" + jsonStr(target.label)
                         + ",\"x\":" + target.cx + ",\"y\":" + target.cy
+                        + ",\"hold_ms\":" + holdMs
                         + ",\"elapsed_ms\":" + elapsedMs(t0) + "}";
             }
 

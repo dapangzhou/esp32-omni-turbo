@@ -19,6 +19,7 @@ class RgbLedController {
   void begin(int pin = PIN_RGB_LED) {
     pin_ = pin;
     applyColor(0, 0, 0);
+    breatheStartMs_ = millis();
   }
 
   void set(const String& m, int nr, int ng, int nb, int bri = -1, int spd = -1) {
@@ -33,12 +34,13 @@ class RgbLedController {
     } else if (mode == "solid") {
       applyScaled(r, g, b, brightness);
     }
+    if (mode == "breathe") breatheStartMs_ = millis();
   }
 
   // 非阻塞循环更新（支持传入当前麦克风电平 0.0~1.0 用于 vu 声控灯效）
   void tick(float micLevel = 0.0f) {
     uint32_t now = millis();
-    if (now - lastTick_ < 25) return;
+    if (now - lastTick_ < 15) return;
     lastTick_ = now;
 
     if (mode == "off") {
@@ -46,9 +48,13 @@ class RgbLedController {
     } else if (mode == "solid") {
       applyScaled(r, g, b, brightness);
     } else if (mode == "breathe") {
-      float phase = (float)(now % speedMs) / (float)speedMs * 2.0f * (float)M_PI;
-      float factor = (sinf(phase) + 1.0f) * 0.5f;
-      uint8_t br = (uint8_t)(brightness * (0.08f + 0.92f * factor));
+      uint32_t cycle = max<uint32_t>(120, speedMs);
+      float phase = (float)((now - breatheStartMs_) % cycle) / (float)cycle * 2.0f * (float)M_PI;
+      // 余弦呼吸：起点/终点导数为零，从暗平滑升起再回落，模式切换无亮度跳变
+      float factor = (1.0f - cosf(phase)) * 0.5f;
+      // Gamma 感知校正（γ≈2.2 的二次近似）：低亮段更细腻，更贴合人眼呼吸观感
+      float perceptual = 0.06f + 0.94f * factor;
+      uint8_t br = (uint8_t)lroundf((float)brightness * perceptual * perceptual);
       applyScaled(r, g, b, br);
     } else if (mode == "blink") {
       bool on = ((now / max<uint32_t>(120, speedMs / 2)) % 2) == 0;
@@ -80,6 +86,9 @@ class RgbLedController {
  private:
   int pin_ = PIN_RGB_LED;
   uint32_t lastTick_ = 0;
+  uint32_t breatheStartMs_ = 0;
+  uint8_t lastOutR_ = 0, lastOutG_ = 0, lastOutB_ = 0;
+  bool lastOutValid_ = false;
 
   void applyScaled(uint8_t cr, uint8_t cg, uint8_t cb, uint8_t bri) {
     uint8_t sr = (uint8_t)((uint16_t)cr * bri / 255);
@@ -89,6 +98,8 @@ class RgbLedController {
   }
 
   void applyColor(uint8_t cr, uint8_t cg, uint8_t cb) {
+    if (lastOutValid_ && cr == lastOutR_ && cg == lastOutG_ && cb == lastOutB_) return;
+    lastOutR_ = cr; lastOutG_ = cg; lastOutB_ = cb; lastOutValid_ = true;
     rgbLedWrite(pin_, cr, cg, cb);
   }
 

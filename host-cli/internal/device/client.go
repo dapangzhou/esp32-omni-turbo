@@ -444,11 +444,20 @@ func (c *Client) Find(keyword string) (*NodesResp, error) {
 }
 
 func (c *Client) TapText(keyword string, index int, optional bool) (map[string]any, error) {
+	return c.TapTextHold(keyword, index, optional, 8)
+}
+
+// TapTextHold 定位文字控件并以 holdMs 毫秒按下再抬起（默认 8ms 点击，~600-800ms 长按）。
+func (c *Client) TapTextHold(keyword string, index int, optional bool, holdMs int) (map[string]any, error) {
 	opt := 0
 	if optional {
 		opt = 1
 	}
-	return c.CallJSON(fmt.Sprintf("TAP_TEXT\t%s\t%d\t%d", sanitizeArg(keyword), index, opt), 6*time.Second)
+	if holdMs <= 0 {
+		holdMs = 8
+	}
+	timeout := 6*time.Second + time.Duration(holdMs)*time.Millisecond
+	return c.CallJSON(fmt.Sprintf("TAP_TEXT\t%s\t%d\t%d\t%d", sanitizeArg(keyword), index, opt, holdMs), timeout)
 }
 
 func (c *Client) WaitText(keyword string, timeoutMs int, doTap bool, index int) (map[string]any, error) {

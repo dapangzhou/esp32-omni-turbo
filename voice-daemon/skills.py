@@ -27,7 +27,22 @@ import time
 import urllib.parse
 from dataclasses import dataclass
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Callable
+
+
+def default_omni_host() -> str:
+    """默认 ESP32-Omni 地址：环境变量 > phone-turbo 保存的主机 > mDNS 名称。"""
+    env = os.environ.get("ESP32_OMNI_HOST", "").strip()
+    if env:
+        return env.replace("http://", "").replace("https://", "").rstrip("/")
+    try:
+        saved = (Path.home() / ".cache" / "phone-turbo" / "omni_host.txt").read_text(encoding="utf-8").strip()
+        if saved:
+            return saved.replace("http://", "").replace("https://", "").rstrip("/")
+    except OSError:
+        pass
+    return "esp32-omni.local"
 
 # Whisper 在纯静音或环境底噪时常见的中文幻觉短语黑名单
 HALLUCINATION_PHRASES = {
@@ -440,13 +455,14 @@ class VoiceSkillRouter:
 
     def __init__(
         self,
-        omni_host: str = "192.168.31.204",
+        omni_host: str = "",
         phone_bin: str = "phone-turbo",
         dry_run: bool = False,
         runner: Callable[[list[str]], tuple[int, str, str]] | None = None,
         llm_client: OpenAICompatChatClient | None = None,
         enable_llm: bool = True,
     ) -> None:
+        omni_host = omni_host or default_omni_host()
         self.omni_host = omni_host
         self.phone_bin = phone_bin
         self.dry_run = dry_run

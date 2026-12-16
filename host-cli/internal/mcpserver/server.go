@@ -228,6 +228,7 @@ func ToolDefinitions() []toolDef {
 			InputSchema: objSchema([]string{"keyword"}, map[string]any{
 				"keyword":  strProp("Keyword to match control text or content-desc."),
 				"index":    intProp("0-based match index if multiple controls match (default 0)."),
+				"hold_ms":  intProp("Hold duration in milliseconds for long press (default 8; use ~600-800 for long press)."),
 				"optional": boolProp("If true, return skipped=true instead of error when not found."),
 				"engine":   engineProp,
 			}),
@@ -586,19 +587,23 @@ func (s *Server) callTool(name string, args map[string]any) map[string]any {
 		}
 		idx := intArg("index", 0)
 		opt := boolArg("optional", false)
+		holdMs := intArg("hold_ms", 8)
+		if holdMs <= 0 {
+			holdMs = 8
+		}
 		if engine == "esp32" {
 			act := "tap-text"
 			if opt {
 				act = "tap-text-if"
 			}
 			r := s.newRunner("esp32")
-			steps, err := r.Run(fmt.Sprintf("%s %q %d", act, kw, idx))
+			steps, err := r.Run(fmt.Sprintf("%s %q %d --hold %d", act, kw, idx, holdMs))
 			if err != nil {
 				return textResult(err.Error(), true)
 			}
 			return jsonTextResult(steps[0], false)
 		}
-		res, err := s.Dev.TapText(kw, idx, opt)
+		res, err := s.Dev.TapTextHold(kw, idx, opt, holdMs)
 		if err != nil {
 			return textResult(err.Error(), true)
 		}

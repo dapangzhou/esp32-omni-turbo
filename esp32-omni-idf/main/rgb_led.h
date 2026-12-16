@@ -33,6 +33,7 @@ class RgbLedController {
     if (led_strip_new_rmt_device(&stripCfg, &rmtCfg, &strip_) == ESP_OK) {
       applyColor(0, 0, 0);
     }
+    breatheStartMs_ = omni_millis();
   }
 
   void set(const std::string& m, int nr = -1, int ng = -1, int nb = -1, int bri = -1, int spd = -1) {
@@ -44,19 +45,25 @@ class RgbLedController {
     if (spd >= 100) speedMs = (uint32_t)spd;
     if (mode == "off") applyColor(0, 0, 0);
     else if (mode == "solid") applyScaled(r, g, b, brightness);
+    if (mode == "breathe") breatheStartMs_ = omni_millis();
   }
 
   void tick(float micLevel = 0.0f) {
     uint32_t now = omni_millis();
-    if (now - lastTick_ < 25) return;
+    if (now - lastTick_ < 15) return;
     lastTick_ = now;
     if (mode == "off") return;
     if (mode == "solid") {
       applyScaled(r, g, b, brightness);
     } else if (mode == "breathe") {
-      float phase = (float)(now % speedMs) / (float)speedMs * 2.0f * (float)M_PI;
-      float factor = (sinf(phase) + 1.0f) * 0.5f;
-      applyScaled(r, g, b, (uint8_t)(brightness * (0.08f + 0.92f * factor)));
+      uint32_t cycle = std::max<uint32_t>(120, speedMs);
+      float phase = (float)((now - breatheStartMs_) % cycle) / (float)cycle * 2.0f * (float)M_PI;
+      // 余弦呼吸：起点/终点导数为零，从暗平滑升起再回落，模式切换无亮度跳变
+      float factor = (1.0f - cosf(phase)) * 0.5f;
+      // Gamma 感知校正（γ≈2.2 的二次近似）：低亮段更细腻，更贴合人眼呼吸观感
+      float perceptual = 0.06f + 0.94f * factor;
+      uint8_t br = (uint8_t)lroundf((float)brightness * perceptual * perceptual);
+      applyScaled(r, g, b, br);
     } else if (mode == "blink") {
       bool on = ((now / std::max<uint32_t>(120, speedMs / 2)) % 2) == 0;
       if (on) applyScaled(r, g, b, brightness);
@@ -86,6 +93,7 @@ class RgbLedController {
  private:
   led_strip_handle_t strip_ = nullptr;
   uint32_t lastTick_ = 0;
+  uint32_t breatheStartMs_ = 0;
 
   void applyScaled(uint8_t cr, uint8_t cg, uint8_t cb, uint8_t bri) {
     applyColor((uint8_t)((uint16_t)cr * bri / 255),

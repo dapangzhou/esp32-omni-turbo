@@ -848,8 +848,18 @@ static esp_err_t hOta(httpd_req_t* req) {
   bool headerStripped = !isMultipart;
   std::string hdrAccum;
 
+  // 接收缓冲可放 PSRAM；但 esp_ota_write 写 Flash 时缓存挂起无法读取外部 PSRAM，
+  // 必须经内部 RAM 弹跳缓冲分块拷贝后再写入（否则整包写完才会在 esp_ota_end 校验失败）。
   uint8_t* buf = (uint8_t*)heap_caps_malloc(16384, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   if (!buf) { esp_ota_abort(otaHandle); return sendJson(req, 500, "{\"ok\":false,\"error\":\"oom\"}"); }
+  const size_t bounceSize = 2048;
+  uint8_t* bounce = (uint8_t*)heap_caps_malloc(bounceSize, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  if (!bounce) {
+    free(buf);
+    esp_ota_abort(otaHandle);
+    gAudio.srPaused = false;
+    return sendJson(req, 500, "{\"ok\":false,\"error\":\"ota internal bounce oom\"}");
+  }
   size_t written = 0, lastUi = 0;
   int remaining = req->content_len;
   esp_err_t writeErr = ESP_OK;
@@ -875,7 +885,14 @@ static esp_err_t hOta(httpd_req_t* req) {
       }
     }
     if (len > 0 && writeErr == ESP_OK) {
-      writeErr = esp_ota_write(otaHandle, ptr, len);
+      size_t off = 0;
+      while (off < len) {
+        size_t n = std::min(bounceSize, len - off);
+        memcpy(bounce, ptr + off, n);
+        writeErr = esp_ota_write(otaHandle, bounce, n);
+        if (writeErr != ESP_OK) break;
+        off += n;
+      }
       written += len;
       if (written - lastUi >= 65536) {
         lastUi = written;
@@ -885,8 +902,10 @@ static esp_err_t hOta(httpd_req_t* req) {
     if (!hdrAccum.empty()) hdrAccum.clear();
   }
   free(buf);
+  free(bounce);
 
   if (writeErr != ESP_OK || esp_ota_end(otaHandle) != ESP_OK || esp_ota_set_boot_partition(updatePart) != ESP_OK) {
+    ESP_LOGE(TAG, "OTA failed: writeErr=%s", esp_err_to_name(writeErr));
     esp_ota_abort(otaHandle);
     gAudio.srPaused = false;
     gOled.showEmotionMessage("sad", "升级失败", "镜像校验失败");

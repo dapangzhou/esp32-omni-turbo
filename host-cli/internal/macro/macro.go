@@ -108,11 +108,21 @@ func (r *Runner) Run(script string) ([]map[string]any, error) {
 		case "tap-text", "tap-text-if":
 			kw := requireArg(filtered, 1, rawStep)
 			idx := 0
-			if len(filtered) > 2 {
-				idx, _ = strconv.Atoi(filtered[2])
+			holdMs := 8
+			for i := 2; i < len(filtered); i++ {
+				if filtered[i] == "--hold" && i+1 < len(filtered) {
+					if v, e := strconv.Atoi(filtered[i+1]); e == nil && v > 0 {
+						holdMs = v
+					}
+					i++
+					continue
+				}
+				if v, e := strconv.Atoi(filtered[i]); e == nil {
+					idx = v
+				}
 			}
 			optional := act == "tap-text-if"
-			res, err := r.doTapText(kw, idx, optional, stepEngine)
+			res, err := r.doTapText(kw, idx, optional, holdMs, stepEngine)
 			if err != nil {
 				return results, err
 			}
@@ -359,7 +369,10 @@ func (r *Runner) doTap(x, y, holdMs int, eng string) (map[string]any, error) {
 	}
 }
 
-func (r *Runner) doTapText(kw string, idx int, optional bool, eng string) (map[string]any, error) {
+func (r *Runner) doTapText(kw string, idx int, optional bool, holdMs int, eng string) (map[string]any, error) {
+	if holdMs <= 0 {
+		holdMs = 8
+	}
 	if eng == "esp32" {
 		// L5 极速定位 (5ms) + ESP32 物理蓝牙笔防风控点击
 		resp, err := r.Dev.Find(kw)
@@ -373,7 +386,7 @@ func (r *Runner) doTapText(kw string, idx int, optional bool, eng string) (map[s
 			return nil, fmt.Errorf("未找到包含 '%s' 的控件（find %dms）", kw, resp.ElapsedMs)
 		}
 		target := resp.Nodes[idx]
-		tres, err := r.doTap(target.X, target.Y, 8, "esp32")
+		tres, err := r.doTap(target.X, target.Y, holdMs, "esp32")
 		if err != nil {
 			return nil, err
 		}
@@ -381,7 +394,7 @@ func (r *Runner) doTapText(kw string, idx int, optional bool, eng string) (map[s
 		tres["find_ms"] = resp.ElapsedMs
 		return tres, nil
 	}
-	return r.Dev.TapText(kw, idx, optional)
+	return r.Dev.TapTextHold(kw, idx, optional, holdMs)
 }
 
 func (r *Runner) doSwipe(x1, y1, x2, y2, dur int, eng string) (map[string]any, error) {

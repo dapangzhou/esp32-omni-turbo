@@ -27,7 +27,7 @@ import urllib.parse
 import wave
 from pathlib import Path
 
-from skills import VoiceSkillRouter, clean_transcript
+from skills import VoiceSkillRouter, clean_transcript, default_omni_host
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_MODEL_DIR = ROOT_DIR / "models" / "whisper-small-mlx"
@@ -600,7 +600,8 @@ class LocalVoiceDaemon:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="ESP32-Omni 本地离线桌面语音交互守护进程 v1.1")
-    parser.add_argument("--host", default="192.168.31.204", help="ESP32-Omni 局域网 IP")
+    parser.add_argument("--host", default=default_omni_host(),
+                        help="ESP32-Omni 局域网 IP/主机（默认读取 ESP32_OMNI_HOST 或 phone-turbo 已保存地址）")
     parser.add_argument("--model", default=str(DEFAULT_MODEL_DIR), help="本地离线 Whisper 模型目录")
     parser.add_argument("--record-sec", type=float, default=8.0, help="双击触发最大录音秒数（默认 8.0，配合自动停录）")
     parser.add_argument("--no-auto-stop", action="store_true", help="关闭动态静音自动停录，退回固定时长")
