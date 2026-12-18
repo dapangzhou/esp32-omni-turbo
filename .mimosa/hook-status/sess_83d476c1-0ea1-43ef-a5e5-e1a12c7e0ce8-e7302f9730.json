@@ -1,0 +1,14 @@
+{
+  "schemaVersion": "mimosa-hook-status/v1",
+  "recordedAt": "2026-12-18T11:06:50.996Z",
+  "sessionId": "sess_83d476c1-0ea1-43ef-a5e5-e1a12c7e0ce8",
+  "event": "PostToolUse",
+  "toolName": "Edit",
+  "file": "/Users/zhouzhongwei/Desktop/esp32-mhxy-route-b/tools/mhxy/upstream.py",
+  "outcome": "inconclusive",
+  "coverage": "partial",
+  "findingCount": 0,
+  "durationMs": 3,
+  "hostState": "hook_complete",
+  "reportHint": ".mimosa/reports/"
+}

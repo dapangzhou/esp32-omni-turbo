@@ -52,7 +52,7 @@ ESP32 项目开发/
 ├── PROJECT_OVERVIEW.md       # 本文档：项目总览
 ├── LICENSE
 ├── device-server/            # Android 端 L5 常驻内核（Java → DEX）
-│   ├── src/PhoneTurboServer.java   # 版本 2.1.0-L5
+│   ├── src/PhoneTurboServer.java   # 版本 2.2.0-L5
 │   └── build.sh
 ├── host-cli/                 # Mac 端 Go 原生引擎（phone-turbo 2.0.0-L5）
 │   ├── go.mod
@@ -83,12 +83,12 @@ ESP32 项目开发/
 │   ├── bench.py              # L5 SHOT 延迟基准 CLI
 │   ├── requirements.txt
 │   ├── assets/               # 战斗/剧情模板截图
-│   └── tests/                # 231 项 unittest（当前最新统计）
+│   └── tests/                # 312 项 unittest（当前最新统计）
 ├── voice-daemon/             # Mac 语音助手守护
 │   ├── voice_daemon.py
 │   ├── skills.py             # 意图路由（手机/ESP32/抖音/梦幻）
 │   ├── start.sh
-│   └── test_skills.py        # 21 项测试（当前最新统计）
+│   └── test_skills.py        # 24 项测试（当前最新统计）
 ├── tests/
 │   ├── regression.py         # 真机全量回归
 │   └── benchmark.py          # 性能对比基准
@@ -114,13 +114,14 @@ ESP32 项目开发/
 
 ### 3.1 Android L5 内核（`device-server/`）
 
-- 单文件 Java `PhoneTurboServer.java`，运行于 `app_process`，零 APK 安装；版本 **`2.1.0-L5`**。
+- 单文件 Java `PhoneTurboServer.java`，运行于 `app_process`，零 APK 安装；版本 **`2.2.0-L5`**。
 - 监听抽象本地套接字 `localabstract:phone_turbo`，由 `adb forward` 映射至主机 `127.0.0.1:19800`，不暴露局域网端口。
 - 常驻复用 `UiAutomation` 与 `InputManagerGlobal`，消除 `uiautomator dump` / `input` 的 JVM 冷启动。
-- 支持命令：`PING` / `INFO` / `UI` / `FIND` / `TAP` / `TAP_TEXT` / `SWIPE` / `KEY` / `TEXT` / `SHOT` / `QUIT` 等。
+- 支持命令：`PING` / `INFO` / `UI` / `FIND` / `TAP` / `TAP_TEXT` / `SWIPE` / `KEY` / `KEYDOWN` / `KEYUP` / `CHORD` / `TEXT` / `SHOT` / `QUIT` 等。
 - 截屏 `SHOT maxSize quality`：机内缩放 + JPEG 压缩；默认保持原生全尺寸，主机可按需请求降采样。
 - 横屏坐标 bounds 兼容旋转后物理尺寸（`inDisplayBounds`），Input 节点过滤也按旋转兼容。
 - 安全：`KEY` 支持名称与原始 Android keycode 字符串；非法参数返回 JSON 错误。
+- 组合键（`2.2.0-L5`）：`KEYDOWN`/`KEYUP` 维护按下键集合并计算修饰键 `metaState`（ALT/SHIFT/CTRL/META 左右键；`KEY` 同时携带当前 metaState）；`CHORD` 在单请求内按住修饰键→触发主键→逆序抬起（`CHORD\t57\t31` = Alt+C）；键码限制 0..300、最多 5 键。
 
 ### 3.2 Mac 端 Go 引擎（`host-cli/`，`phone-turbo 2.0.0-L5`）
 
@@ -156,12 +157,14 @@ phone-turbo mcp
   - `load_task_options`/`load_presets`/`resolve_preset` 支持任务目录、预设解析（`Captain`/`TeamMember`/`other`/`all`）；
   - 非字符串选项值严格抛 `ValueError`，HTTP 层转为 400。
 - 进程内识别语义：
-  - `FastShimenDecide`：复用 `argv.image` 直接 OCR 任务面板；打造类分支覆写 `dazao` 节点并执行；非打造点击“师门”任务框；2s 冷却防连点；连续 5 次未识别调用 `打开大地图_69副本` 兜底复位；
+  - `FastShimenDecide`：复用 `argv.image` 直接 OCR 任务面板；打造类分支覆写 `dazao` 节点并执行；非打造点击“师门”任务框；2s 冷却防连点；连续 5 次未命中只清零计数（2026-12-17 真机确认同步 `run_task("打开大地图_69副本")` 兜底会因 `panduan_zhujiemian_ks` 按 BACK 死循环，已移除）；
+  - 真实师门分支补充（`tuning.py` override，不改 `third_party`）：`师门任务-任务分支-购买召唤灵`（OCR 标题→点击“购买”按钮，等待 1.5s）→ `师门任务-任务分支-任务召唤灵选择`（OCR 标题→点击“上交”）；`师门任务-任务分支-抄本` 的 expected 追加 `心魔宝珠`；新分支插在对话/药店购买/单次点击等上游分支之前；
   - `FastCoordinate`：按 `argv.task_detail.task_id` 隔离历史，内存实现 `duration/count/window` 稳定判定（整秒时间戳、同秒覆盖，对齐上游 `PositionTracker`）；
   - `FastBangpaiDecide`：帮派任务黑名单（8/10 后仅 `蛇胆酒`）、放弃/重领、四堂关键词点击；
   - `FastOCRNum`（运镖活跃度阈值 50）与 `FastOCRVitality`（活力打工按百次点击）；
   - 所有进程内识别异常统一转非命中，避免破坏 MaaFramework 回调。
 - 输入通道：`--input daemon`（L5，默认）/ `esp32`（`/api/hid`）/ `auto`（L5 失败回退 ESP32）；L5 重试只在发送前进行，发送成功后异常标记 `sent=True` 不重放；`AutoFallbackBackend` 对已发送错误不再回退，避免双点。
+- 组合键与 Route A 离线修复（2026-12-18）：L5 `2.2.0-L5` 新增 `KEYDOWN`/`KEYUP`/`CHORD`（按下表按连接 owner+downTime，断连/`QUIT` 释放，重复键/越界中文校验，异常回滚与异常脱敏）；`l5.py`/`runner.py`/`preflight.py` 版本预检 `2.2.0-L5`；`chord.py` 严格校验的 `chord_keys()`/`ChordAction`（`mhxy_chord`），`tuning.py` 扫描全部 `resource/*/pipeline` 将上游 42 个修饰键组合 `ClickKey` 节点（`[57,x]`，福利签到/帮派签到/宝图/运镖/考古/家园/摆摊等）改写为 `action: Custom` + `mhxy_chord`（`[4,4]` 保留原语义，重名冲突显式报错）；`L5Client`/`PhoneDevice`/`NativeViewAdapter`/`MhxyController` 新增严格 `key_down`/`key_up`/`chord`；`FastOCRNum` 失败分支对齐上游恒命中（防运镖活力检查挂起）；`kejuxiangshi` AI 空配置自动回退普通答题；CLI `run --options` 与 HTTP `/start` 共用 options 解析；`MhxySession.open()` 注册动作。
 
 **控制服务 HTTP API（`tools/mhxy/control.py`）**
 - 写操作仅接受 `POST`（GET 返回 405 JSON + `Allow: POST`）：
@@ -192,7 +195,7 @@ phone-turbo mcp
 
 ```bash
 make mhxy-setup                       # 创建 venv 并克隆 third_party/Maa_MHXY_MG
-make mhxy-test                        # 运行 tools/mhxy 全部测试（当前 231 项）
+make mhxy-test                        # 运行 tools/mhxy 全部测试（当前 312 项）
 make mhxy-run TASK=shimen_renwu       # 单任务（中文名/入口/前缀均可）
 make mhxy-serve MHXY_HOST=127.0.0.1   # 常驻控制服务 :19850（局域网可设 0.0.0.0 并配 token）
 python -m tools.mhxy.preflight        # L5 就绪检查
@@ -287,8 +290,8 @@ make cli                 # 编译 dist/phone-turbo
 make install             # 符号链接到 ~/.local/bin/phone-turbo
 
 # Python 工具
-tools/mhxy/.venv/bin/python -m unittest discover -s tools/mhxy/tests -t .   # 当前 231 项
-python3 voice-daemon/test_skills.py                                         # 当前 21 项
+tools/mhxy/.venv/bin/python -m unittest discover -s tools/mhxy/tests -t .   # 当前 312 项
+python3 voice-daemon/test_skills.py                                         # 当前 24 项
 python3 tests/benchmark.py   # v1 vs v2-L5 基准（失败返回非零）
 python3 tests/regression.py  # 真机回归（缺失硬件产物会 SkipCase）
 
@@ -299,10 +302,10 @@ python3 tests/regression.py  # 真机回归（缺失硬件产物会 SkipCase）
 ```
 
 **最近验证基线（最新 worktree）**
-- `tools/mhxy`：231 项 unittest OK
-- `voice-daemon`：21 项 unittest OK
+- `tools/mhxy`：312 项 unittest OK
+- `voice-daemon`：24 项 unittest OK
 - `host-cli`：`go test ./...` / `go vet ./...` 通过
-- ESP-IDF / Arduino：均编译通过
+- ESP-IDF / Arduino：均编译通过（IDF bin 0x231e50 bytes / Arduino 1,395,338 bytes）
 
 ---
 
@@ -329,10 +332,11 @@ python3 tests/regression.py  # 真机回归（缺失硬件产物会 SkipCase）
 - **控制服务**：写操作 POST-only；Token 可选（`MHXY_CONTROL_TOKEN`），未设置时仅依赖网络隔离，应仅监听可信网络或配置 Token。
 - **ESP32 固件**：
   - 配网 AP 已改 WPA2，但默认密码是编译期公开常量，部署前应修改；
-  - `/api/ota`、`/api/hid`、`/api/ai`（以及配网页）的全局 API Token 门禁仍是待办（需要配套门户/CLI/语音 Token 交互设计），在不可信局域网暴露前应补上；
+  - 已新增可选全局 API Token 门禁（NVS `api_token`）：默认空=开放兼容；设置后所有 `/api/*`（含 `/api/ota`、`/api/hid`、`/api/ai`、`/api/mhxy`）校验 `X-API-Token` 头/`api_token` 参数，门户/Go CLI/voice/mhxy ESP32 通道均支持配对与自动附带；macOS/客户端可从 `phone-turbo omni token set <令牌>` 或 `ESP32_OMNI_TOKEN` 配置（缓存 `~/.cache/phone-turbo/omni_token.txt`，0600）；
   - 安全改动虽已通过编译，但**尚未烧录到设备**；需在手机/ESP32 在线时重新刷写或 OTA 验证。
 - **梦幻识别**：
-  - `ClickKey` 当前已支持原始 Android keycode 转发（0..300，含 57/31/41/61 等）；但 `Alt+C` 类按住组合键需要 L5 内核新增 chord 注入命令并部署新 DEX，尚未实机验证；
+  - 上游 `ClickKey` 组合键（`[57,x]`）已由 `mhxy_chord`（L5 `CHORD` 单请求，`2.2.0-L5`）接管，42 个节点全覆盖且扫描全部资源目录；DEX/CLI 已重建（31720 B）但尚未刷机/真机验证；
+  - Route A 审计遗留（待后续/上线确认）：AgentBridge 强依赖且运行期会写 `third_party` 状态文件（`agent/data/mnma_storage.json` 等）、三界奇缘依赖外网并写 `search_log.txt`、`start_android` 无对应 pipeline、`native_view` 默认对所有区服叠加 `resource/notch`、师门模式选项被 wrapper 强制新版覆盖；
   - 部分高阶任务依赖上游 AgentServer 自定义识别/动作（如邀请、AI 答题、表现识别等），AgentBridge 仍会启动第三方 AgentServer；
   - 任务选项/预设依赖上游 `Maa_MHXY_MG` 目录（未自动锁定上游 commit）。
 - **DEX 可追踪性**：`.gitignore` 已放行 `host-cli/internal/device/phone-turbo-server.dex`，但当前 worktree 尚未 commit，提交时需显式 `git add` 该文件。
@@ -345,13 +349,16 @@ python3 tests/regression.py  # 真机回归（缺失硬件产物会 SkipCase）
 - Route B/A 全链路：MaaFramework + L5 + ESP32、原生分辨率适配、进程内识别、任务选项/预设、预设队列、控制服务并发与停止竞态修复；
 - 四路全仓审计与 F1–F6 修复；
 - 安全批次 S1–S3：控制面 POST+Token、语音同步、固件 WPA2/key 防外泄/MHXY 客户端加固、仓库卫生；
-- 测试：mhxy 231 / voice 21 / Go / 双固件构建全绿。
+- **固件全局 API Token 门禁（原待办 3）**：双固件 NVS `api_token`（空=保持开放兼容），设置后所有 `/api/*` 需 `X-API-Token` 头或 `api_token` 查询参数（恒定时间比较；401 返回 `auth_required` + `service:"esp32-omni"` 供探活）；`/api/token` 支持查询/设置/轮换/清除；双门户新增令牌卡片（localStorage 配对、设/清设备令牌、自动带头、401 提示）且 Arduino OTA/PCM 上传回调先鉴权再写入；Go `omni` 客户端/CLI（`phone-turbo omni token status|set|clear`，缓存 0600 或 `ESP32_OMNI_TOKEN` 覆盖）、`tools/mhxy` ESP32 通道、`voice-daemon` 直连均自动附带令牌并提示 401；
+- 测试：mhxy 233 / voice 24 项 OK，Go 测试+vet 通过，双固件编译通过（IDF bin 0x231e50，Arduino 1,395,338 B）；独立审查 1 Critical（Arduino 需 collectHeaders 登记 X-API-Token）与 4 Minor 已修复复验；API Token 改动未刷机，手机/ESP32 仍离线。
+- 真机师门首测与防复发修复（2026-12-17/18，worktree 未提交）：真机连接 `192.168.31.232:39487` + ESP32 `192.168.31.204`，`shimen_renwu` 完成（returncode 0）；补齐「购买召唤灵/任务召唤灵选择」分支、抄本 expected 添加 `心魔宝珠`、移除 `打开大地图_69副本` 同步兜底死循环；离线真实截图 Maa 集成验证点击落点正确；mhxy 234 项 OK；总结文档 `docs/superpowers/notes/2026-12-17-mhxy-shimen-run.md`。
+- 组合键支持与多 agent 迭代（2026-12-18，worktree 未提交）：L5 `2.2.0-L5` 新增 `KEYDOWN`/`KEYUP`/`CHORD`（owner/downTime 归属、断连/`QUIT` 清理、异常回滚、中文错误脱敏）与版本预检；`chord.py` `ChordAction` 经 `tuning.py` 接管全部 `resource/*/pipeline` 42 个 `[57,x]` 组合节点（冲突显式报错）；Route A 离线修复：`FastOCRNum` 恒命中语义、`kejuxiangshi` AI 空配置回退、CLI `--options` 统一解析；3 轮审查/安全/审计/补测后 mhxy 312 项 OK（含真实 MaaFramework `打开摆摊`→`[57,29]`）、voice 24 项 OK、Go test/vet OK；DEX 31720 B（sha256 `7faa7c9316e2…`）与内嵌副本一致；未真机验证。
 
 **待办：**
 1. 手机上线后执行真机基准：`preflight`、`bench`、单任务 smoke 与 A/B 计时；验证 S1/S2 控制面/固件改动。
-2. 烧录/OTA 最新固件（WPA2 配网、AI key 保护、MHXY POST/Token/状态解析）；部署新版 DEX 并验证 `ClickKey` 组合键。
-3. 固件 `/api/ota`、`/api/hid`、`/api/ai` 全局 API Token 门禁与客户端配对交互。
-4. Route A 阶段 2：单机日常系统逐个验收（签到领取类 → 宝图/帮派/运镖 → 考古/答题/任务链等），再进入组队/多开与高阶玩法。
+2. 烧录/OTA 最新固件（WPA2 配网、AI key 保护、MHXY POST/Token/状态解析、**API Token 门禁**）；部署新版 DEX（`2.2.0-L5`，31720 B）并验证组合键页面打开（Alt+C 宝图/Alt+B 帮派签到等）、`key_down`/`key_up`/`mhxy_chord`、多连接 owner 清理与版本预检提示。
+3. 真机验证 API Token 门禁：`phone-turbo omni token set <令牌>` → 客户端自动带头成功；未带头 401；门户配对/OTA/清除；轮换与重启持久化（NVS/Preferences）。
+4. Route A 阶段 2：单机日常系统逐个验收（签到领取类 → 宝图/帮派/运镖 → 考古/答题/任务链等），再进入组队/多开与高阶玩法；离线已修 FastOCRNum/科举 AI 回退/CLI 选项对齐/全资源组合键扫描，上线前待收敛 AgentServer 降级与 third_party 写入隔离、三界外网默认与超时、notch 开关。
 5. 提交与合并：所有改动目前在工作区；需要时执行 commit / merge / push（并行修复代理未自动提交）。
 
 ---
